@@ -22,7 +22,7 @@ describe("manual content status", () => {
 
   it("marks an authored scaffold as generated without changing its content", async () => {
     const calendar = await loadCalendarFromFile(
-      join(process.cwd(), "content", "content-plan.json")
+      join(process.cwd(), "tests", "fixtures", "content-plan.json")
     )
     await scaffoldPostById(calendar, "post-0001", tempDir)
 

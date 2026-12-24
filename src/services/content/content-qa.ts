@@ -6,6 +6,8 @@ import {
   readContentPackage,
   writeJsonFile
 } from "./content-storage.js"
+import { computeContentFingerprint } from "./revision.js"
+import { isValidBlogSlug } from "./slug.js"
 
 const citationPattern =
   /\b(?:[1-5](?:\.\s*|\s+))?(?:Mo(?:se)?|Ex(?:odus)?|Lev(?:itikus)?|Num(?:eri)?|Dtn|Deuteronomium|Jos(?:ua)?|Ri(?:chter)?|Rut|Sam(?:uel)?|Kön(?:ige)?|Chr(?:onik)?|Esra|Neh(?:emia)?|Est(?:er)?|Hi(?:ob)?|Ps(?:alm(?:en)?)?|Spr(?:üche)?|Pred(?:iger)?|Hld|Jes(?:aja)?|Jer(?:emia)?|Klgl|Ez(?:echiel)?|Dan(?:iel)?|Hos(?:ea)?|Joel|Am(?:os)?|Obd(?:ja)?|Jona|Mi(?:cha)?|Nah(?:um)?|Hab(?:akuk)?|Zef(?:anja)?|Hag(?:gai)?|Sach(?:arja)?|Mal(?:echi)?|Mt(?:thäus)?|Mk(?:arkus)?|Lk(?:ukas)?|Joh(?:annes)?|Apg|Röm(?:er)?|Kor(?:inther)?|Gal(?:ater)?|Eph(?:eser)?|Phil(?:ipper)?|Kol(?:osser)?|Thess(?:alonicher)?|Tim(?:otheus)?|Tit(?:us)?|Phlm|Hebr(?:äer)?|Jak(?:obus)?|Petr(?:us)?|Jud(?:as)?|Offb)\s+\d{1,3}\s*[,.:]\s*\d{1,3}(?:\s*-\s*\d{1,3})?\b/i
@@ -37,6 +39,10 @@ type QaCheckId =
   | "song-lyrics"
   | "scripture-citation"
   | "predigt-preview-input"
+  | "blog-frontmatter"
+  | "blog-media-accessibility"
+  | "blog-links-sources"
+  | "blog-privacy-rights"
 
 type QaSeverity = "error" | "warning"
 type QaStatus = "passed" | "failed" | "warning"
@@ -110,6 +116,7 @@ async function runQaForCalendarPost(
     }
   }
   const summaryPath = `${contentPaths.baseDir}/qa-results.json`
+  const fingerprint = await computeContentFingerprint(persistedContent, contentPaths.baseDir)
 
   await writeJsonFile(contentPaths.contentPath, persistedContent)
   await writeJsonFile(summaryPath, {
@@ -119,7 +126,9 @@ async function runQaForCalendarPost(
       status: check.status
     })),
     content_path: contentPaths.contentPath,
+    content_revision: fingerprint.contentRevision,
     errors,
+    files_digest: fingerprint.filesDigest,
     post_id: post.id,
     ready_for_approval: readyForApproval,
     status_after_run: statusAfterRun,
@@ -141,17 +150,41 @@ async function runQaForCalendarPost(
 }
 
 function runChecks(post: CalendarPost, content: ContentPackage): QaCheckResult[] {
+  const blogEnabled = isBlogEnabled(post, content)
   return [
-    buildCheck("alt-text-present", checkAltText(content)),
-    buildCheck("flux-prompt-no-text", checkFluxPrompt(content)),
+    buildCheck("alt-text-present", checkAltText(content, post)),
+    ...(isSocialEnabled(post, content)
+      ? [
+          buildCheck("flux-prompt-no-text", checkFluxPrompt(content)),
+          buildCheck("platform-lengths", checkPlatformLengths(content)),
+          buildCheck("current-events", checkCurrentEvents(post, content)),
+          buildCheck("privacy", checkPrivacy(post)),
+          buildCheck("song-lyrics", checkSongLyrics(post, content)),
+          buildCheck("scripture-citation", checkScriptureCitation(post, content))
+        ]
+      : []),
     buildCheck("required-fields", checkRequiredFields(post, content)),
-    buildCheck("platform-lengths", checkPlatformLengths(content)),
-    buildCheck("current-events", checkCurrentEvents(post, content)),
-    buildCheck("privacy", checkPrivacy(post)),
-    buildCheck("song-lyrics", checkSongLyrics(post, content)),
-    buildCheck("scripture-citation", checkScriptureCitation(post, content)),
-    buildCheck("predigt-preview-input", checkPredigtPreview(post, content))
+    buildCheck("predigt-preview-input", checkPredigtPreview(post, content)),
+    ...(blogEnabled
+      ? [
+          buildCheck("blog-frontmatter", checkBlogFrontmatter(content)),
+          buildCheck("blog-media-accessibility", checkBlogMedia(content)),
+          buildCheck("blog-links-sources", checkBlogLinksAndSources(content)),
+          buildCheck("blog-privacy-rights", checkBlogPrivacyRights(content))
+        ]
+      : [])
   ]
+}
+
+function isSocialEnabled(post: CalendarPost, content: ContentPackage): boolean {
+  if (content.channels?.social !== undefined) return content.channels.social
+  if (post.channels?.social !== undefined) return post.channels.social
+  if ((content.channels?.blog === true || post.channels?.blog === true || content.blog !== undefined) && post.channels?.social === false) return false
+  return true
+}
+
+function isBlogEnabled(post: CalendarPost, content: ContentPackage): boolean {
+  return Boolean(content.blog || content.channels?.blog || post.channels?.blog || post.blog?.enabled)
 }
 
 function buildCheck(check: QaCheckId, findings: QaFinding[]): QaCheckResult {
@@ -166,7 +199,10 @@ function buildCheck(check: QaCheckId, findings: QaFinding[]): QaCheckResult {
   return { check, findings, status: "passed" }
 }
 
-function checkAltText(content: ContentPackage): QaFinding[] {
+function checkAltText(content: ContentPackage, post?: CalendarPost): QaFinding[] {
+  if (post && !isSocialEnabled(post, content)) {
+    return []
+  }
   if (content.visual.alt_text.trim().length > 0) {
     return []
   }
@@ -222,20 +258,23 @@ function checkRequiredFields(
   content: ContentPackage
 ): QaFinding[] {
   const findings: QaFinding[] = []
-  const requiredFields: Array<[string, string]> = [
-    ["editorial_core.title", content.editorial_core.title],
-    ["editorial_core.main_message", content.editorial_core.main_message],
-    ["editorial_core.audience", content.editorial_core.audience],
-    ["platforms.facebook.headline", content.platforms.facebook.headline],
-    ["platforms.facebook.text", content.platforms.facebook.text],
-    ["platforms.instagram.caption", content.platforms.instagram.caption],
-    ["platforms.mastodon.text", content.platforms.mastodon.text],
-    ["visual.concept", content.visual.concept],
-    ["visual.flux_prompt", content.visual.flux_prompt],
-    ["visual.alt_text", content.visual.alt_text]
-  ]
+  const socialEnabled = isSocialEnabled(post, content)
+  const requiredFields: Array<[string, string]> = socialEnabled
+    ? [
+        ["editorial_core.title", content.editorial_core.title],
+        ["editorial_core.main_message", content.editorial_core.main_message],
+        ["editorial_core.audience", content.editorial_core.audience],
+        ["platforms.facebook.headline", content.platforms.facebook.headline],
+        ["platforms.facebook.text", content.platforms.facebook.text],
+        ["platforms.instagram.caption", content.platforms.instagram.caption],
+        ["platforms.mastodon.text", content.platforms.mastodon.text],
+        ["visual.concept", content.visual.concept],
+        ["visual.flux_prompt", content.visual.flux_prompt],
+        ["visual.alt_text", content.visual.alt_text]
+      ]
+    : [["editorial_core.title", content.editorial_core.title]]
 
-  if (post.plattformen_und_formate.instagram.some((format) => format.toLowerCase().includes("story"))) {
+  if (socialEnabled && post.plattformen_und_formate.instagram.some((format) => format.toLowerCase().includes("story"))) {
     requiredFields.push([
       "platforms.story.slides",
       content.platforms.story.slides.some((slide) => slide.text.trim().length > 0)
@@ -244,12 +283,12 @@ function checkRequiredFields(
     ])
   }
 
-  if (post.plattformen_und_formate.instagram.some((format) => format.toLowerCase().includes("reel"))) {
+  if (socialEnabled && post.plattformen_und_formate.instagram.some((format) => format.toLowerCase().includes("reel"))) {
     requiredFields.push(["platforms.reel.hook", content.platforms.reel.hook])
     requiredFields.push(["platforms.reel.script", content.platforms.reel.script])
   }
 
-  if (content.platforms.instagram.carousel.length > 0) {
+  if (socialEnabled && content.platforms.instagram.carousel.length > 0) {
     requiredFields.push([
       "platforms.instagram.carousel",
       content.platforms.instagram.carousel.some((card) => card.text.trim().length > 0)
@@ -449,6 +488,114 @@ function checkPredigtPreview(
       severity: "error"
     }
   ]
+}
+
+function checkBlogFrontmatter(content: ContentPackage): QaFinding[] {
+  const blog = content.blog
+  if (!blog) {
+    return [
+      {
+        check: "blog-frontmatter",
+        message: "Blog channel is enabled but the article payload is missing.",
+        severity: "error"
+      }
+    ]
+  }
+  const findings: QaFinding[] = []
+  if (blog.title.trim().length === 0) findings.push({ check: "blog-frontmatter", message: "Blog title is missing.", severity: "error" })
+  if (blog.slug.trim().length === 0 || !isValidBlogSlug(blog.slug)) {
+    findings.push({ check: "blog-frontmatter", message: "Blog slug is missing or contains unsupported characters.", severity: "error" })
+  }
+  if (blog.body.trim().length === 0) findings.push({ check: "blog-frontmatter", message: "Blog Markdown body is missing.", severity: "error" })
+  if (blog.excerpt.trim().length === 0) findings.push({ check: "blog-frontmatter", message: "Blog excerpt is empty.", severity: "warning" })
+  if (blog.author.trim().length === 0) findings.push({ check: "blog-frontmatter", message: "Blog author is empty.", severity: "warning" })
+  if (blog.seo?.meta_description && blog.seo.meta_description.length > 160) {
+    findings.push({ check: "blog-frontmatter", message: "Blog SEO meta description exceeds 160 characters.", severity: "warning" })
+  }
+  if (blog.seo?.meta_title && blog.seo.meta_title.length > 70) {
+    findings.push({ check: "blog-frontmatter", message: "Blog SEO meta title exceeds 70 characters.", severity: "warning" })
+  }
+  for (const [key, value] of Object.entries(blog.site_metadata ?? {})) {
+    if (typeof value === "string" && /[\u0000-\u001f]/.test(value)) {
+      findings.push({ check: "blog-frontmatter", message: `Blog site metadata field "${key}" contains control characters.`, severity: "error" })
+    }
+  }
+  if (blog.publication_date && blog.last_modified_date && blog.last_modified_date < blog.publication_date) {
+    findings.push({ check: "blog-frontmatter", message: "Blog last_modified_date is before publication_date.", severity: "warning" })
+  }
+  return findings
+}
+
+function checkBlogMedia(content: ContentPackage): QaFinding[] {
+  const blog = content.blog
+  if (!blog) return []
+  const findings: QaFinding[] = []
+  for (const [index, media] of blog.media.entries()) {
+    if (media.path.trim().length === 0 || media.path.includes("..") || media.path.startsWith("/") || !media.path.startsWith("assets/")) {
+      findings.push({ check: "blog-media-accessibility", message: `Blog media[${index}] path must be a safe package-relative assets/ path.`, severity: "error" })
+    }
+    if (media.alt_text.trim().length === 0) {
+      findings.push({ check: "blog-media-accessibility", message: `Blog media[${index}] alt text is missing.`, severity: "error" })
+    }
+    if (!content.metadata.assets.includes(media.path)) {
+      findings.push({ check: "blog-media-accessibility", message: `Blog media[${index}] is not referenced in metadata.assets.`, severity: "error" })
+    }
+  }
+  return findings
+}
+
+function checkBlogLinksAndSources(content: ContentPackage): QaFinding[] {
+  const blog = content.blog
+  if (!blog) return []
+  const findings: QaFinding[] = []
+  const linkPattern = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|<(https?:\/\/[^>]+)>|(?:href|src)\s*=\s*["']([^"']+)["']/gi
+  for (const match of blog.body.matchAll(linkPattern)) {
+    const target = (match[1] || match[2] || match[3] || "").trim()
+    if (!target) continue
+    if (/^(javascript|data|vbscript):/i.test(target)) {
+      findings.push({ check: "blog-links-sources", message: `Unsafe link target in blog body: ${target.slice(0, 40)}`, severity: "error" })
+      continue
+    }
+    if (!/^(https?:\/\/|mailto:|\/|#|\.\/|\.\.\/)/i.test(target)) {
+      findings.push({ check: "blog-links-sources", message: `Blog link target is not an allowed URL or path: ${target.slice(0, 60)}`, severity: "warning" })
+    }
+  }
+  for (const [index, source] of blog.sources.entries()) {
+    let parsed: URL
+    try { parsed = new URL(source.url) } catch {
+      findings.push({ check: "blog-links-sources", message: `Blog source[${index}] has an invalid URL.`, severity: "error" })
+      continue
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      findings.push({ check: "blog-links-sources", message: `Blog source[${index}] uses an unsupported URL scheme.`, severity: "error" })
+    }
+    if (source.title.trim().length === 0) {
+      findings.push({ check: "blog-links-sources", message: `Blog source[${index}] title is empty.`, severity: "warning" })
+    }
+  }
+  if (blog.sources.length === 0 && /\b(?:laut|quelle|studie|bericht|dpa|kna|epd)\b/i.test(blog.body)) {
+    findings.push({ check: "blog-links-sources", message: "Blog body references external facts or sources without a source list entry.", severity: "warning" })
+  }
+  return findings
+}
+
+function checkBlogPrivacyRights(content: ContentPackage): QaFinding[] {
+  const blog = content.blog
+  if (!blog) return []
+  const findings: QaFinding[] = []
+  const publicCopy = [blog.title, blog.excerpt, blog.body, ...blog.media.map((item) => item.caption ?? "")].join("\n")
+  if (/\b(?:vertraulich|streng geheim|nicht zur veröffentlichung|privatadresse|telefonnummer|e-mail-adresse|kindeswohl)\b/i.test(publicCopy)) {
+    findings.push({ check: "blog-privacy-rights", message: "Blog copy may contain private or confidential information. Verify consent and redaction before approval.", severity: "warning" })
+  }
+  for (const media of blog.media) {
+    if (!media.credit || media.credit.trim().length === 0) {
+      findings.push({ check: "blog-privacy-rights", message: `Blog media "${media.path}" has no image credit/rights note.`, severity: "warning" })
+    }
+  }
+  if (/<script\b|on\w+\s*=/i.test(blog.body)) {
+    findings.push({ check: "blog-privacy-rights", message: "Blog Markdown body contains raw HTML scripting or event attributes; remove them before publication.", severity: "error" })
+  }
+  return findings
 }
 
 function flattenFindings(checks: QaCheckResult[], severity: QaSeverity): string[] {

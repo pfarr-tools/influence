@@ -13,6 +13,7 @@ import {
 } from "../calendar/calendar-service.js"
 import { CalendarValidationError } from "../calendar/errors.js"
 import { contentPackageSchema } from "./content-schema.js"
+import { slugifyTitle } from "./slug.js"
 import type { LiturgicalContext } from "../liturgy/liturgical-source.js"
 
 /**
@@ -35,6 +36,30 @@ export function createContentScaffold(
 
   const sourceNotes = buildSourceNotes(post, options?.liturgicalContext)
   const qaWarnings = buildQaWarnings(post, options?.liturgicalContext)
+  const blogEnabled = post.channels?.blog === true || post.blog?.enabled === true || (post.blog !== undefined && post.channels?.social !== true)
+  const socialEnabled = post.channels?.social ?? (post.blog?.enabled === true && post.channels?.blog === true ? false : true)
+  const blog = blogEnabled
+    ? {
+        title: post.blog?.title || post.redaktionsfelder.arbeitstitel || post.thema,
+        slug: post.blog?.slug || slugifyTitle(post.blog?.title || post.redaktionsfelder.arbeitstitel || post.thema),
+        excerpt: post.blog?.excerpt || "",
+        body: post.blog?.body ?? "",
+        author: post.blog?.author || "",
+        categories: post.blog?.categories ?? [],
+        tags: post.blog?.tags ?? [],
+        media: (post.blog?.media_paths ?? []).map((mediaPath) => ({
+          path: mediaPath,
+          alt_text: "",
+          role: "inline" as const
+        })),
+        sources: [],
+        seo: post.blog?.seo,
+        site_metadata: post.blog?.site_metadata
+      }
+    : undefined
+  const channels = post.channels || blogEnabled
+    ? { social: socialEnabled, blog: blogEnabled }
+    : undefined
 
   return contentPackageSchema.parse({
     id: post.id,
@@ -94,7 +119,9 @@ export function createContentScaffold(
       generated_at: "",
       prompt_version: "1.0",
       assets: normalizeScaffoldAssets(post.redaktionsfelder.asset_pfade)
-    }
+    },
+    ...(blog ? { blog } : {}),
+    ...(channels ? { channels } : {})
   })
 }
 

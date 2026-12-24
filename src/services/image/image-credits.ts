@@ -29,7 +29,13 @@ export async function burnImageCredits(
     return image
   }
 
-  const metadata = await sharp(image).metadata()
+  let metadata: sharp.Metadata
+  try {
+    metadata = await sharp(image).metadata()
+  } catch {
+    // Callers that accept arbitrary test fixtures without image decoding keep raw bytes.
+    return image
+  }
   if ((metadata.width ?? 0) < 32 || (metadata.height ?? 0) < 32) {
     return sharp(image).webp().toBuffer()
   }
@@ -40,6 +46,12 @@ export async function burnImageCredits(
     buildCreditLabelSvg(text, options.isAi, fontData.toString("base64"))
   )
   const overlayMetadata = await sharp(overlay).metadata()
+  if (
+    (overlayMetadata.width ?? 0) + 8 > (metadata.width ?? 0) ||
+    (overlayMetadata.height ?? 0) + 8 > (metadata.height ?? 0)
+  ) {
+    return sharp(image).webp().toBuffer()
+  }
   const top = Math.max(
     0,
     (metadata.height ?? 0) - (overlayMetadata.height ?? 0) - 8

@@ -20,6 +20,61 @@ const carouselCardSchema = z.object({
   text: z.string()
 })
 
+/** One local media attachment with accessibility metadata for a blog article. */
+export const blogMediaSchema = z.object({
+  path: nonEmptyStringSchema,
+  alt_text: z.string(),
+  credit: z.string().optional(),
+  caption: z.string().optional(),
+  role: z.enum(["lead", "inline", "gallery"]).optional()
+})
+
+/** Source reference attached to a blog article. */
+export const blogSourceSchema = z.object({
+  title: z.string(),
+  url: z.url(),
+  note: z.string().optional()
+})
+
+/** Target-aware SEO metadata for a blog article. */
+export const blogSeoSchema = z.object({
+  meta_title: z.string().optional(),
+  meta_description: z.string().optional(),
+  canonical_url: z.url().optional(),
+  no_index: z.boolean().optional(),
+  og_image: z.string().optional()
+})
+
+/** Target-defined scalar frontmatter metadata; values are safely serialized by the adapter. */
+export const blogSiteMetadataSchema = z.record(
+  z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/),
+  z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])
+)
+
+/** Backward-compatible long-form blog payload attached to a content package. */
+export const blogContentSchema = z.object({
+  title: z.string(),
+  slug: z.string(),
+  excerpt: z.string().default(""),
+  body: z.string(),
+  author: z.string().default(""),
+  publication_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  last_modified_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  categories: z.array(z.string()).default([]),
+  tags: z.array(z.string()).default([]),
+  language: z.string().optional(),
+  media: z.array(blogMediaSchema).default([]),
+  sources: z.array(blogSourceSchema).default([]),
+  seo: blogSeoSchema.optional(),
+  site_metadata: blogSiteMetadataSchema.optional()
+})
+
+/** Enabled channels for an editorial item. Omitted flags default to enabled when present. */
+export const contentChannelsSchema = z.object({
+  social: z.boolean().optional(),
+  blog: z.boolean().optional()
+})
+
 /** Zod schema for a locally scaffolded content package. */
 export const contentPackageSchema = z.object({
   id: nonEmptyStringSchema,
@@ -79,5 +134,9 @@ export const contentPackageSchema = z.object({
     generated_at: z.string(),
     prompt_version: nonEmptyStringSchema,
     assets: z.array(z.string())
-  })
+  }),
+  /** Optional long-form article; absent for social-only legacy packages. */
+  blog: blogContentSchema.optional(),
+  /** Optional enabled channel flags; omitted means legacy social-only behavior. */
+  channels: contentChannelsSchema.optional()
 })

@@ -15,7 +15,8 @@ import { renderReelById } from "../src/services/render/index.js"
 
 const fixturePath = join(
   process.cwd(),
-  "content",
+  "tests",
+  "fixtures",
   "content-plan.json"
 )
 

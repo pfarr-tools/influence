@@ -60,7 +60,32 @@ const editorialFieldsSchema = z.object({
 const platformFormatsSchema = z.object({
   facebook: z.array(nonEmptyStringSchema).min(1),
   instagram: z.array(nonEmptyStringSchema).min(1),
-  mastodon: z.array(nonEmptyStringSchema).min(1)
+  mastodon: z.array(nonEmptyStringSchema).min(1),
+  blog: z.array(nonEmptyStringSchema).optional()
+})
+
+const calendarBlogPlanSchema = z.object({
+  enabled: z.boolean().optional(),
+  title: z.string().optional(),
+  slug: z.string().optional(),
+  excerpt: z.string().optional(),
+  body: z.string().optional(),
+  author: z.string().optional(),
+  categories: z.array(z.string()).optional(),
+  tags: z.array(z.string()).optional(),
+  media_paths: z.array(z.string()).optional(),
+  seo: z.object({
+    meta_title: z.string().optional(),
+    meta_description: z.string().optional(),
+    canonical_url: z.url().optional(),
+    no_index: z.boolean().optional()
+  }).optional(),
+  site_metadata: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])).optional()
+})
+
+const calendarChannelsSchema = z.object({
+  social: z.boolean().optional(),
+  blog: z.boolean().optional()
 })
 
 const statusSchema = z.enum([
@@ -99,7 +124,9 @@ export const calendarPostSchema = z.object({
   konkrete_idee: nonEmptyStringSchema,
   liturgische_quelle: sourceReferenceSchema.optional(),
   aktuelle_eingaben: z.array(nonEmptyStringSchema).min(1).optional(),
-  sonderformat: specialFormatSchema.optional()
+  sonderformat: specialFormatSchema.optional(),
+  blog: calendarBlogPlanSchema.optional(),
+  channels: calendarChannelsSchema.optional()
 })
 
 /** Zod schema for a single week in the annual calendar. */

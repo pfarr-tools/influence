@@ -20,7 +20,7 @@ import type {
   ImageModelResponse
 } from "../src/services/image/flux-client.js"
 
-const fixturePath = join(process.cwd(), "content", "content-plan.json")
+const fixturePath = join(process.cwd(), "tests", "fixtures", "content-plan.json")
 
 describe("image generator", () => {
   let tempDir: string

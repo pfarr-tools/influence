@@ -17,7 +17,8 @@ import { generateImagesForPost } from "../src/services/image/image-generator.js"
 
 const fixturePath = join(
   process.cwd(),
-  "content",
+  "tests",
+  "fixtures",
   "content-plan.json"
 )
 

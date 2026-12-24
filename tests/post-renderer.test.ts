@@ -27,7 +27,8 @@ process.env.SOURCE_MARK = "example.org"
 
 const fixturePath = join(
   process.cwd(),
-  "content",
+  "tests",
+  "fixtures",
   "content-plan.json"
 )
 

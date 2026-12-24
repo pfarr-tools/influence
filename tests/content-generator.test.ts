@@ -25,7 +25,8 @@ import type {
 
 const fixturePath = join(
   process.cwd(),
-  "content",
+  "tests",
+  "fixtures",
   "content-plan.json"
 )
 

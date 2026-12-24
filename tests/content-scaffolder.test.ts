@@ -15,7 +15,8 @@ import { contentPackageSchema } from "../src/services/content/content-schema.js"
 
 const fixturePath = join(
   process.cwd(),
-  "content",
+  "tests",
+  "fixtures",
   "content-plan.json"
 )
 

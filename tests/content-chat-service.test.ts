@@ -21,7 +21,8 @@ import {
 
 const sourceCalendarPath = join(
   process.cwd(),
-  "content",
+  "tests",
+  "fixtures",
   "content-plan.json"
 )
 

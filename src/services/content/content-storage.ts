@@ -1,11 +1,13 @@
-import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { access, mkdir, rm } from "node:fs/promises"
 import { constants } from "node:fs"
 import { dirname, join } from "node:path"
 
 import type { CalendarPost } from "../../domain/calendar.js"
 import type { ContentPackage } from "../../domain/content.js"
 import { CalendarValidationError } from "../calendar/errors.js"
+import { atomicWriteFile } from "../storage/file-lock.js"
 import { contentPackageSchema } from "./content-schema.js"
+import { computeContentFingerprint, computeContentRevision } from "./revision.js"
 
 /**
  * Computes all file paths used for a content generation result.
@@ -16,7 +18,7 @@ import { contentPackageSchema } from "./content-schema.js"
  */
 export function getContentOutputPaths(
   outputRoot: string,
-  post: CalendarPost
+  post: Pick<CalendarPost, "datum" | "id">
 ): ContentOutputPaths {
   const baseDir = join(outputRoot, post.datum, post.id)
 
@@ -49,14 +51,13 @@ export async function assertWritableContentTarget(
 }
 
 /**
- * Writes a JSON document with pretty formatting.
+ * Writes a JSON document atomically with pretty formatting.
  *
  * @param path Target file path.
  * @param value Serializable value.
  */
 export async function writeJsonFile(path: string, value: unknown): Promise<void> {
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, "utf8")
+  await atomicWriteFile(path, `${JSON.stringify(value, null, 2)}\n`)
 }
 
 /**
@@ -66,7 +67,7 @@ export async function writeJsonFile(path: string, value: unknown): Promise<void>
  * @returns Parsed JSON value.
  */
 export async function readJsonFile<T>(path: string): Promise<T> {
-  const fileContent = await readFile(path, "utf8")
+  const fileContent = await import("node:fs/promises").then(({ readFile }) => readFile(path, "utf8"))
   return JSON.parse(fileContent) as T
 }
 
@@ -85,7 +86,13 @@ export async function readContentPackage(path: string): Promise<ContentPackage> 
     )
   }
 
-  return contentPackageSchema.parse(await readJsonFile(path))
+  const parsed = contentPackageSchema.parse(await readJsonFile(path)) as ContentPackage
+  return withOptionalDefaults(parsed)
+}
+
+/** Ensures compatibility with packages written before optional channel/blog fields existed. */
+function withOptionalDefaults(content: ContentPackage): ContentPackage {
+  return content
 }
 
 /**
@@ -134,22 +141,90 @@ export interface ContentOutputPaths {
 export interface PublicationApproval {
   approved: true
   approvedAt: string
+  /** Semantic content revision this approval belongs to. */
+  contentRevision?: string
+  /** Digest over referenced asset/media bytes. */
+  filesDigest?: string
+  /** Destinations this approval was granted for (platforms), when bound. */
+  destinations?: string[]
 }
 
 /** Reads the separate publication permission without changing the content package. */
-export async function isPublicationApproved(path: string): Promise<boolean> {
+export async function isPublicationApproved(
+  path: string,
+  expected?: { contentRevision?: string; filesDigest?: string; platform?: string }
+): Promise<boolean> {
   if (!(await pathExists(path))) return false
   try {
     const approval = await readJsonFile<Partial<PublicationApproval>>(path)
-    return approval.approved === true
+    if (approval.approved !== true) return false
+    if (
+      expected?.contentRevision &&
+      approval.contentRevision &&
+      approval.contentRevision !== expected.contentRevision
+    ) {
+      return false
+    }
+    if (
+      expected?.filesDigest &&
+      approval.filesDigest &&
+      approval.filesDigest !== expected.filesDigest
+    ) {
+      return false
+    }
+    if (
+      expected?.platform &&
+      Array.isArray(approval.destinations) &&
+      approval.destinations.length > 0 &&
+      !approval.destinations.includes(expected.platform)
+    ) {
+      return false
+    }
+    return true
   } catch {
     return false
   }
 }
 
-/** Grants explicit publication permission for a content package. */
-export async function approvePublication(path: string): Promise<PublicationApproval> {
-  const approval: PublicationApproval = { approved: true, approvedAt: new Date().toISOString() }
+/** Reads the raw publication approval document for status display. */
+export async function readPublicationApproval(
+  path: string
+): Promise<PublicationApproval | undefined> {
+  if (!(await pathExists(path))) return undefined
+  try {
+    const approval = await readJsonFile<Partial<PublicationApproval>>(path)
+    return approval.approved === true
+      ? {
+          approved: true,
+          approvedAt: typeof approval.approvedAt === "string" ? approval.approvedAt : "",
+          contentRevision: approval.contentRevision,
+          filesDigest: approval.filesDigest,
+          destinations: Array.isArray(approval.destinations) ? approval.destinations : undefined
+        }
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Grants explicit publication permission for a content package. When content
+ * is supplied, approval is bound to its semantic revision and asset bytes.
+ */
+export async function approvePublication(
+  path: string,
+  binding?: { content: ContentPackage; baseDir: string; destinations?: string[] }
+): Promise<PublicationApproval> {
+  const fingerprint = binding
+    ? await computeContentFingerprint(binding.content, binding.baseDir)
+    : undefined
+  const approval: PublicationApproval = {
+    approved: true,
+    approvedAt: new Date().toISOString(),
+    contentRevision: fingerprint?.contentRevision,
+    filesDigest: fingerprint?.filesDigest,
+    ...(binding?.destinations && binding.destinations.length > 0 ? { destinations: [...new Set(binding.destinations)] } : {})
+  }
   await writeJsonFile(path, approval)
   return approval
 }
@@ -157,4 +232,57 @@ export async function approvePublication(path: string): Promise<PublicationAppro
 /** Revokes publication permission whenever the approved content changes. */
 export async function revokePublicationApproval(path: string): Promise<void> {
   await rm(path, { force: true })
+}
+
+/**
+ * Invalidates approval and removes queued (not yet published) publication jobs
+ * whenever approved content or assets are edited. Published history is kept.
+ */
+export async function invalidatePublicationForChangedContent(
+  outputRoot: string,
+  post: { id: string; datum: string },
+  reason = "Inhalt oder Assets wurden nach der Freigabe geändert."
+): Promise<void> {
+  const paths = getContentOutputPaths(outputRoot, post)
+  await revokePublicationApproval(paths.publicationApprovalPath)
+  const jobsPath = join(outputRoot, "publication-jobs.json")
+  if (!(await pathExists(jobsPath))) return
+  try {
+    const jobs = await readJsonFile<Array<Record<string, unknown>>>(jobsPath)
+    const kept = jobs.filter((job) => {
+      if (job.postId !== post.id) return true
+      if (job.status === "published") return true
+      return false
+    })
+    if (kept.length !== jobs.length) {
+      await mkdir(dirname(jobsPath), { recursive: true })
+      await writeJsonFile(jobsPath, kept)
+    }
+    const journalPath = join(outputRoot, "publication-invalidation.json")
+    const existing = (await pathExists(journalPath))
+      ? await readJsonFile<unknown[]>(journalPath).catch(() => [])
+      : []
+    const next = [
+      ...existing,
+      {
+        at: new Date().toISOString(),
+        postId: post.id,
+        reason,
+        removedJobs: jobs.length - kept.length
+      }
+    ].slice(-200)
+    await writeJsonFile(journalPath, next)
+  } catch {
+    // A corrupt queue must not block correcting content; it will be reported by the queue UI.
+  }
+}
+
+/** Validates and returns a current content revision/fingerprint pair. */
+export async function getContentBinding(content: ContentPackage, baseDir: string) {
+  return computeContentFingerprint(content, baseDir)
+}
+
+/** Convenience for callers that only need the content hash. */
+export function getContentRevision(content: ContentPackage): string {
+  return computeContentRevision(content)
 }

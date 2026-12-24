@@ -13,7 +13,8 @@ import { CalendarValidationError } from "../src/services/calendar/errors.js"
 
 const fixturePath = join(
   process.cwd(),
-  "content",
+  "tests",
+  "fixtures",
   "content-plan.json"
 )
 

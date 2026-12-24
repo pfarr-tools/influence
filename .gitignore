@@ -1,5 +1,5 @@
 node_modules/
-content/
+/content/
 coverage/
 .env
 config/tokens.json

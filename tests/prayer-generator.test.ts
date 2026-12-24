@@ -16,7 +16,7 @@ describe("prayer generator", () => {
   beforeEach(async () => {
     tempDir = await mkdtemp(join(tmpdir(), "influence-prayer-test-"))
     calendarPath = join(tempDir, "content-plan.json")
-    await writeFile(calendarPath, await readFile(join(process.cwd(), "content/content-plan.json"), "utf8"))
+    await writeFile(calendarPath, await readFile(join(process.cwd(), "tests/fixtures/content-plan.json"), "utf8"))
   })
 
   afterEach(async () => {
