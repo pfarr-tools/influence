@@ -18,6 +18,9 @@ Dateien unter `content/` erhalten.
 - Jahres- oder Themenkalender als validiertes JSON
 - Gerüste und strukturierte Contentpakete für einzelne Beiträge, Wochen oder Monate
 - optionale OpenAI-Generierung mit validierten JSON-Ausgaben
+- Blog-Artikel als eigenständiger Content-Typ mit Markdown, Frontmatter, Medien und Quellen
+- Git-basierte Veröffentlichung auf konfigurierte statische Websites (z. B. Eleventy) mit getrenntem Deployment-Status
+- entfernter, OAuth-2.1-geschützter MCP-Server für ChatGPT und andere MCP-Clients
 - optionale Flux/BFL-Bildgenerierung für textfreie Motive
 - HTML/CSS-Rendering für Feed-, Story-, Reel- und Querformate
 - QA für Pflichtfelder, Quellen, Alt-Texte, Datenschutz und Plattformlängen
@@ -109,6 +112,10 @@ Erfolgsseite noch in Logs ausgegeben.
 ## Dokumentation
 
 - [Admin.md](docs/Admin.md) – Installation, Konfiguration, Sicherheit, Betrieb und Plattformzugänge
+- [MCP.md](docs/MCP.md) – Remote-MCP-Server, OAuth 2.1, Scopes und ChatGPT-Connector
+- [Blog.md](docs/Blog.md) – Blog-Contentmodell, Git-Adapter, Mapping und Deployment-Status
+- [CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md) – Paritätsmatrix CLI / Review-UI / MCP / Scopes / Tests
+- [ReverseProxy.md](docs/ReverseProxy.md) – Betrieb hinter nginx/Caddy mit getrenntem Schutz für Review-UI und MCP/OAuth
 - [Benutzer.md](docs/Benutzer.md) – Arbeit in der Review-Oberfläche
 - [CLI.md](docs/CLI.md) – vollständige Kommandoübersicht und Beispiele
 - [ARCHITECTURE.md](build/ARCHITECTURE.md) – Datenfluss und technische Grenzen
@@ -148,6 +155,32 @@ Release-Werkzeug.
 Die Tests verwenden Mocks für externe Dienste. Für echte API-Aufrufe und
 öffentliche Veröffentlichungen sind eigene Konten, aktuelle Providerregeln,
 Datenschutzprüfung und manuelle Tests erforderlich.
+
+## MCP, Blog und Hintergrundbetrieb
+
+Der MCP-Server ist standardmäßig deaktiviert und wird mit `MCP_ENABLED=true`,
+`MCP_BASE_URL` (HTTPS-Origin) und `MCP_OWNER_PASSWORD` aktiviert. Er läuft auf
+Wunsch im Review-Server (`/mcp`, `/oauth/*`, `/.well-known/*`) oder dediziert
+über `./influence mcp serve`. Eine vollständige Anleitung inklusive
+ChatGPT-Connector, OAuth-Scopes und Reverse-Proxy-Regeln steht in
+[docs/MCP.md](docs/MCP.md).
+
+Der Git-basierte Blog-Adapter ist standardmäßig deaktiviert (`BLOG_ENABLED=false`).
+Alle Pfade, Branches, Templates, Credential-Verweise und optionalen Build-
+oder Status-Endpunkte sind konfigurierbar; es sind keine Domain, kein Repository
+und keine Zugangsdaten fest verdrahtet. Details stehen in [docs/Blog.md](docs/Blog.md).
+
+Der dauerhafte Veröffentlichungs-Worker läuft im Produktions-Compose als
+eigener Service (`worker`) oder manuell über:
+
+```bash
+./influence publish worker --interval 60
+```
+
+Er führt fällige Social- und Blog-Jobs mit Dateisperren/Leases idempotent aus
+und gleicht ausstehende Blog-Deployments ab. Ein erfolgreicher Git-Push wird
+erst nach bestätigtem Build/Deployment bzw. expliziter manueller Bestätigung
+als veröffentlicht geführt.
 
 ## Daten, Rechte und Verantwortung
 

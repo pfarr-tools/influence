@@ -7,6 +7,9 @@ RUN apt-get update \
     && apt-get install --no-install-recommends -y \
         chromium \
         ffmpeg \
+        git \
+        openssh-client \
+        unzip \
         fonts-liberation \
         fonts-dejavu \
         ca-certificates \

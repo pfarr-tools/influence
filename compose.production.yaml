@@ -1,5 +1,16 @@
 name: influence-production
 
+x-environment: &environment
+  CONTENT_CALENDAR_PATH: /app/content/content-plan.json
+  OUTPUT_DIR: /app/content
+  TOKEN_STORE_PATH: /var/lib/influence/tokens.json
+  TZ: ${TZ:-Europe/Berlin}
+  GIT_CONFIG_COUNT: "2"
+  GIT_CONFIG_KEY_0: user.name
+  GIT_CONFIG_VALUE_0: ${GIT_USER_NAME:-Influence}
+  GIT_CONFIG_KEY_1: user.email
+  GIT_CONFIG_VALUE_1: ${GIT_USER_EMAIL:-influence@example.invalid}
+
 services:
   app:
     build:
@@ -12,22 +23,31 @@ services:
     env_file:
       - path: config/.env
         required: false
-    environment:
-      CONTENT_CALENDAR_PATH: /app/content/content-plan.json
-      OUTPUT_DIR: /app/content
-      TOKEN_STORE_PATH: /var/lib/influence/tokens.json
-      TZ: ${TZ:-Europe/Berlin}
-      GIT_CONFIG_COUNT: "2"
-      GIT_CONFIG_KEY_0: user.name
-      GIT_CONFIG_VALUE_0: ${GIT_USER_NAME:-Influence}
-      GIT_CONFIG_KEY_1: user.email
-      GIT_CONFIG_VALUE_1: ${GIT_USER_EMAIL:-influence@example.invalid}
+    environment: *environment
     volumes:
       - influence_production_content:/app/content
       - influence_production_runtime:/var/lib/influence
     ports:
       - "${INFLUENCE_REVIEW_PORT:-3040}:3040"
     command: ["sleep", "infinity"]
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        UID: ${INFLUENCE_UID:-1000}
+        GID: ${INFLUENCE_GID:-1000}
+    working_dir: /app
+    env_file:
+      - path: config/.env
+        required: false
+    environment: *environment
+    volumes:
+      - influence_production_content:/app/content
+      - influence_production_runtime:/var/lib/influence
+    restart: unless-stopped
+    command: ["node", "bin/influence.js", "publish", "worker", "--interval", "${PUBLICATION_WORKER_INTERVAL:-60}"]
 
 volumes:
   influence_production_content:

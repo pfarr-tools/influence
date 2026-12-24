@@ -539,6 +539,42 @@ Die Post-Ansicht erzeugt cache-gebrochene Datei-URLs. Wenn trotzdem alte Artefak
 - Die Review-Oberfläche ist für lokalen oder geschützten internen Betrieb gedacht.
 - Bei Betrieb außerhalb von `127.0.0.1` sollte die Erreichbarkeit zusätzlich über Netzwerk- oder Reverse-Proxy-Regeln eingeschränkt werden.
 
+## MCP, OAuth und Reverse Proxy
+
+Die MCP-/OAuth-Konfiguration ist optional und standardmäßig deaktiviert. Die
+wichtigsten Variablen sind `MCP_ENABLED`, `MCP_BASE_URL`, `MCP_OWNER_PASSWORD`,
+`MCP_OWNER_SUBJECT`, `MCP_ALLOWED_REDIRECT_ORIGINS`, `MCP_ALLOW_DCR`,
+`MCP_ALLOW_CIMD`, `INFLUENCE_STATE_DIR`, `REVIEW_BASIC_AUTH_USER`,
+`REVIEW_BASIC_AUTH_PASSWORD`, `ASSET_URL_SECRET`, `RATE_LIMIT_*` und
+`UPLOAD_MAX_BYTES`. Details zur Einrichtung, zu Scopes, ChatGPT-Connector,
+Consent, Token-Rotation, Audit und Sicherheitsmaßnahmen stehen in
+[MCP.md](MCP.md) und [ReverseProxy.md](ReverseProxy.md).
+
+Der Zustandsordner (`INFLUENCE_STATE_DIR`, im Docker-Volume
+`/var/lib/influence`) enthält OAuth-Store, Operations, Audit-Log und
+Blog-Mappings mit restriktiven Dateirechten. Er liegt außerhalb von `content/`
+und des deployten Quellcodes. `./influence mcp status`, `mcp revoke-all` und
+`mcp revoke-client` verwalten Tokens ohne Ausgabe von Geheimnissen.
+
+Der Review-/MCP-Server akzeptiert `/files/...` nur noch für sichere Medienpfade
+unter `content/<datum>/<post-id>/...`. Bei aktivem `ASSET_URL_SECRET` werden
+öffentliche Bild-URLs HMAC-signiert; Uploads werden hinsichtlich Größe, MIME-Typ
+und Bilddekodierbarkeit validiert. Formular- und JSON-Body-Limits sowie
+Rate-Limiting schützen die HTTP-Endpunkte.
+
+## Blog-Veröffentlichung auf statische Websites
+
+Der Blog-Adapter ist separat und standardmäßig deaktiviert (`BLOG_ENABLED=false`).
+Er schreibt ausschließlich in ein konfiguriertes, separates Git-Repository und
+nutzt dessen bestehende Push-Webhook-Build-Kette. Konfiguration, Profile,
+Frontmatter-Mapping, Deployment-Status, Retry-/Recovery-Verhalten und
+manuelle Reconciliation sind in [Blog.md](Blog.md) dokumentiert. Es sind keine
+Website-Domain, kein Repository und keine Zugangsdaten im Code hinterlegt.
+
+Der Compose-Service `worker` führt `publish worker --interval ...` dauerhaft
+aus. Die Social-Veröffentlichung bleibt unabhängig von Blog aktiv; der
+bestehende `WEBHOOK_URL`-Aufruf wird für Blog-Jobs nicht dupliziert.
+
 ## Verwandte Dokumente
 
 - [Benutzer.md](Benutzer.md)

@@ -401,6 +401,53 @@ Häufige Ursachen:
 - fehlende Browser-Installation für Playwright
 - fehlendes `ffmpeg`
 
+## MCP, Blog, Assets und Worker
+
+```bash
+# OAuth-geschützten MCP-Server starten bzw. verwalten
+./influence mcp serve --host 127.0.0.1 --port 3050
+./influence mcp status
+./influence mcp revoke-all
+./influence mcp revoke-client --client-id <client-id>
+
+# Blog-Artikel anlegen, bearbeiten, prüfen, freigeben, planen und prüfen
+./influence blog create --date 2026-09-15 --title "Herbstbericht" --author Redaktion
+./influence blog update --post-id post-0008 --body-file artikel.md --expected-revision <hash>
+./influence blog update --post-id post-0008 --blog-file blog.json --blog true --social false
+./influence blog qa --post-id post-0008
+./influence blog approve --post-id post-0008
+./influence blog approve --post-id post-0008 --force --reason "Rechtlich geprüft"
+./influence blog preview --post-id post-0008 --json
+./influence blog approve-publication --post-id post-0008
+./influence blog schedule --post-id post-0008 --at 2026-09-15T08:00:00+02:00 --allow-update
+./influence blog status --job-id <job-id>
+
+# Assets sicher hochladen/löschen und JSON validiert speichern
+./influence content upload-asset --post-id post-0001 --kind background-4x5 --file bild.png --mime-type image/png --credits "Foto: Redaktion"
+./influence content upload-asset --post-id post-0001 --kind reel-audio --file voiceover.mp3 --mime-type audio/mpeg
+./influence content delete-asset --post-id post-0001 --path assets/background-4x5.webp
+./influence content save-json --post-id post-0001 --file content.json --expected-revision <hash>
+
+# Dauerhafter Worker und Deployment-Abgleich
+./influence publish worker --interval 60
+./influence publish worker --interval 60 --once
+./influence publish reconcile
+```
+
+Hinweise:
+
+- `--expected-revision` verhindert das Überschreiben zwischenzeitlich
+  geänderter Inhalte (Revision wird von `blog preview`, `get_post` bzw.
+  `save-json`/MCP-Antworten geliefert).
+- Blog-Änderungen setzen QA-/Veröffentlichungsfreigaben zurück und entfernen
+  geplante, noch nicht ausgeführte Jobs.
+- Ein bereits veröffentlichter Blog-Artikel wird nur mit `--allow-update`
+  (bzw. `allowUpdate` in MCP) als ausdrücklich freigegebenes Update geplant.
+- `publish schedule --platform blog` funktioniert ebenfalls; `blog schedule`
+  ist die explizite Variante.
+- MCP-Werkzeuge, Scopes und ChatGPT-Anbindung: [MCP.md](MCP.md);
+  vollständige Paritätsmatrix: [CAPABILITY_MATRIX.md](CAPABILITY_MATRIX.md).
+
 ## Verwandte Dokumente
 
 - [Admin.md](Admin.md)

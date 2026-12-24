@@ -80,6 +80,35 @@ Setzt typografische Gestaltung und Text zuverlässig um.
 
 Prüft Vollständigkeit, Datenschutz, Quellen und technische Plausibilität.
 
+## Gemeinsame Anwendungsschicht, MCP und Blog
+
+CLI, Review-UI, MCP-Server und Hintergrund-Worker greifen auf dieselben
+Service-Funktionen, Dateisperren (`src/services/storage/file-lock.ts`),
+atomaren Schreibvorgänge und Content-Revisionen zu. Der MCP-Server
+(`src/services/mcp`) ist eine typisierte Werkzeugschicht über
+`ApplicationService` und stellt keine Shell-, Dateisystem-, Git- oder
+beliebigen HTTP-Werkzeuge bereit. Die Authentifizierung erfolgt über einen
+eingebauten OAuth-2.1-Resource-/Authorization-Server (`src/services/oauth`)
+mit RFC-9728/8414-Metadaten, PKCE-S256, DCR und CIMD; OAuth-Zustand, Audit,
+Operations und Blog-Mappings liegen im Runtime-Zustandsordner außerhalb von
+`content/` und des Quellbaums.
+
+Blog-Artikel sind ein optionaler Bestandteil des Content-Pakets (`blog`) und
+werden über einen konfigurierbaren Git-Adapter (`src/services/blog`) in ein
+separates statisches Website-Repository geschrieben. Der Adapter erzeugt
+deterministische Dateien/Frontmatter, committet Artikel und Medien atomar,
+pusht non-force mit sicherer Wiederholung und verfolgt Deployment-Status
+getrennt vom Git-Push. Geplante Jobs werden durch `PublishingService`/den
+Worker mit Leases und Revisionseinbindung ausgeführt.
+
+## Veröffentlichungsstatus und Deployment
+
+Social-Plattformen behalten ihre bestehenden Status (`scheduled`,
+`processing`, `published`, `failed`). Blog-Jobs unterscheiden zusätzlich
+`pushing`, `build_pending` (`commit_pushed`/`build_pending`) und
+`build_failed`; erst bestätigter Build bzw. Live-Marker oder eine explizite
+manuelle Bestätigung führt zu `published`.
+
 ## Statusmodell
 
 ```text

@@ -1,4 +1,5 @@
 import { Command, InvalidArgumentError } from "commander"
+import { readFile } from "node:fs/promises"
 import { resolve } from "node:path"
 
 import {
@@ -79,6 +80,12 @@ import { scheduleKirchenjahr } from "./services/kirchenjahr/kirchenjahr-service.
 import { scheduleGrundrechte } from "./services/grundrechte/grundrechte-service.js"
 import { generatePrayer, type PrayerKind } from "./services/prayers/prayer-generator.js"
 import { createPrayerCycleSourceClient } from "./services/prayers/prayer-cycle-source.js"
+import { createMcpRuntimeBundle } from "./services/mcp/runtime.js"
+import { createMcpStandaloneServer } from "./services/mcp/standalone-server.js"
+import { runPublicationWorker } from "./services/publishing/worker.js"
+import { createApplicationService } from "./services/app/dependencies.js"
+import { loadBlogConfig } from "./services/blog/blog-config.js"
+import { mapBlogArticle } from "./services/blog/blog-mapping.js"
 
 const program = new Command()
 const runtimeConfig = loadRuntimeConfig()
@@ -295,11 +302,12 @@ publishCommand.command("schedule")
   .requiredOption("--platform <platform>", "Target platform")
   .requiredOption("--at <dateTime>", "ISO date/time with timezone, or now")
   .option("--format <format>", "Publication format", "default")
+  .option("--depends-on-blog", "Wait for the deployed blog article and substitute {{article_url}}", false)
   .description("Schedule an approved post")
-  .action(async (options: { postId: string; platform: string; at: string; format: string }) => {
+  .action(async (options: { postId: string; platform: string; at: string; format: string; dependsOnBlog: boolean }) => {
     try {
       const calendar = await loadCalendarFromFile(defaultCalendarPath)
-      const job = await new PublishingService(defaultOutputRoot, createConfiguredAdapters()).schedulePost(calendar, options.postId, options.platform as PublicationPlatform, resolveScheduleTime(options.at), options.format, runtimeConfig.publicationTimezone)
+      const job = await new PublishingService(defaultOutputRoot, createConfiguredAdapters()).schedulePost(calendar, options.postId, options.platform as PublicationPlatform, resolveScheduleTime(options.at), options.format, runtimeConfig.publicationTimezone, { dependsOnBlogDeployment: options.dependsOnBlog })
       console.log(`Scheduled ${job.id} for ${job.platform} at ${job.scheduledAt}`)
     } catch (error) { handleCliError(error) }
   })
@@ -319,7 +327,7 @@ publishCommand.command("run").description("Run due publication jobs").action(asy
         }
       }
     )
-    const publishedJobs = jobs.filter((job) => job.status === "published")
+    const publishedJobs = jobs.filter((job) => job.status === "published" && job.platform !== "blog")
     if (runtimeConfig.webhookUrl && publishedJobs.length > 0) {
       await notifyPublicationWebhook(runtimeConfig.webhookUrl, runtimeConfig.webhookSecret ?? "", publishedJobs)
     }
@@ -1179,6 +1187,363 @@ chatCommand
     }
   })
 
+const mcpCommand = program.command("mcp").description("Remote MCP server and OAuth administration")
+const blogCommand = program.command("blog").description("Git-backed static-site blog preview and status")
+
+mcpCommand
+  .command("serve")
+  .option("--host <host>", "Interface to bind the MCP/OAuth server to", "127.0.0.1")
+  .option("--port <port>", "TCP port for MCP/OAuth", parseIntegerOption, 3050)
+  .description("Serve the OAuth-protected remote MCP endpoint (/mcp)")
+  .action(async (options: { host: string; port: number }) => {
+    try {
+      const bundle = await createMcpRuntimeBundle({ runtimeConfig })
+      if (!bundle) throw new CalendarValidationError("MCP_ENABLED=true and MCP_BASE_URL must be configured to serve MCP.")
+      const server = createMcpStandaloneServer(bundle)
+      server.listen(options.port, options.host, () => {
+        console.log(`MCP server available at ${bundle.oauth.resourceUrl}`)
+        console.log(`Protected resource metadata: ${bundle.oauth.protectedResourceMetadataUrl()}`)
+        console.log(`Authorization server: ${bundle.oauth.issuer}`)
+      })
+    } catch (error) { handleCliError(error) }
+  })
+
+mcpCommand
+  .command("status")
+  .description("Show OAuth/MCP configuration and token summary (no secrets)")
+  .action(async () => {
+    try {
+      if (!runtimeConfig.mcpEnabled) {
+        console.log("MCP is disabled (set MCP_ENABLED=true).")
+        return
+      }
+      const bundle = await createMcpRuntimeBundle({ runtimeConfig })
+      if (!bundle) return
+      console.log(JSON.stringify({
+        enabled: true,
+        mcpUrl: `${bundle.oauth.issuer}/mcp`,
+        resourceMetadataUrl: bundle.oauth.protectedResourceMetadataUrl(),
+        issuer: bundle.oauth.issuer,
+        ...(await bundle.oauth.listAdminState())
+      }, null, 2))
+    } catch (error) { handleCliError(error) }
+  })
+
+mcpCommand
+  .command("revoke-all")
+  .description("Revoke all OAuth access and refresh tokens for this instance")
+  .action(async () => {
+    try {
+      const bundle = await createMcpRuntimeBundle({ runtimeConfig })
+      if (!bundle) throw new CalendarValidationError("MCP_ENABLED=true is required.")
+      console.log(JSON.stringify(await bundle.oauth.revokeAll()))
+    } catch (error) { handleCliError(error) }
+  })
+
+mcpCommand
+  .command("revoke-client")
+  .requiredOption("--client-id <clientId>", "OAuth client identifier")
+  .description("Revoke one OAuth client and its tokens")
+  .action(async (options: { clientId: string }) => {
+    try {
+      const bundle = await createMcpRuntimeBundle({ runtimeConfig })
+      if (!bundle) throw new CalendarValidationError("MCP_ENABLED=true is required.")
+      console.log(JSON.stringify({ clientId: options.clientId, revoked: await bundle.oauth.revokeClient(options.clientId) }))
+    } catch (error) { handleCliError(error) }
+  })
+
+blogCommand
+  .command("preview")
+  .requiredOption("--post-id <postId>", "Calendar post identifier")
+  .option("--json", "Print complete JSON preview", false)
+  .description("Preview deterministic blog mapping and frontmatter without touching Git")
+  .action(async (options: { postId: string; json: boolean }) => {
+    try {
+      const calendar = await loadCalendarFromFile(defaultCalendarPath)
+      const post = getPostById(calendar, options.postId)
+      const paths = getContentOutputPaths(defaultOutputRoot, post)
+      const content = await readContentPackage(paths.contentPath)
+      const config = loadBlogConfig()
+      if (!config) throw new CalendarValidationError("BLOG_ENABLED=true and blog configuration are required.")
+      const mapping = await mapBlogArticle(content, config, paths.baseDir, { allowUnapproved: true })
+      const preview = {
+        postId: options.postId,
+        articleId: mapping.articleId,
+        articlePath: mapping.articlePath,
+        permalink: mapping.permalink,
+        revision: mapping.revision,
+        assetPaths: mapping.assetPaths,
+        frontmatter: mapping.frontmatter,
+        files: mapping.files.map((file) => ({ path: file.path, role: file.role, bytes: file.content.byteLength }))
+      }
+      if (options.json) {
+        console.log(JSON.stringify(preview, null, 2))
+      } else {
+        console.log(`Blog mapping for ${options.postId}`)
+        console.log(`Article path: ${mapping.articlePath}`)
+        console.log(`Permalink: ${mapping.permalink}`)
+        console.log(`Revision: ${mapping.revision}`)
+        console.log(`Files: ${mapping.files.map((file) => file.path).join(", ")}`)
+        console.log("No Git repository or live site was modified (preview only).")
+      }
+    } catch (error) { handleCliError(error) }
+  })
+
+blogCommand
+  .command("status")
+  .requiredOption("--job-id <jobId>", "Publication job identifier")
+  .description("Show blog job phase, commit SHA, permalink and deployment status")
+  .action(async (options: { jobId: string }) => {
+    try {
+      const app = createApplicationService(runtimeConfig)
+      console.log(JSON.stringify(await app.getDeploymentStatus(options.jobId), null, 2))
+    } catch (error) { handleCliError(error) }
+  })
+
+blogCommand
+  .command("create")
+  .requiredOption("--date <date>", "Target publication date (YYYY-MM-DD)")
+  .requiredOption("--title <title>", "Article/idea title")
+  .option("--week-date <date>", "Week containing target date (defaults to date)")
+  .option("--rubric <rubric>", "Editorial rubric", "Blog")
+  .option("--slug <slug>", "URL slug")
+  .option("--excerpt <text>", "Article excerpt")
+  .option("--author <author>", "Author name")
+  .option("--social", "Also enable social channels", false)
+  .description("Create a blog editorial item and scaffold its content package")
+  .action(async (options: { date: string; title: string; weekDate?: string; rubric: string; slug?: string; excerpt?: string; author?: string; social: boolean }) => {
+    try {
+      const app = createApplicationService(runtimeConfig)
+      const result = await app.createIdea({
+        weekDate: options.weekDate ?? options.date,
+        date: options.date,
+        rubric: options.rubric,
+        title: options.title,
+        blog: true,
+        social: options.social,
+        slug: options.slug,
+        blogExcerpt: options.excerpt,
+        author: options.author
+      })
+      console.log(`${result.post.postId}: blog item created (revision ${result.contentRevision})`)
+    } catch (error) { handleCliError(error) }
+  })
+
+blogCommand
+  .command("update")
+  .requiredOption("--post-id <postId>", "Calendar post identifier")
+  .option("--title <title>", "Blog title")
+  .option("--slug <slug>", "URL slug")
+  .option("--excerpt <text>", "Excerpt")
+  .option("--body <markdown>", "Markdown body")
+  .option("--body-file <path>", "Read Markdown body from a local file")
+  .option("--blog-file <path>", "Read full blog payload JSON from a local file")
+  .option("--author <author>", "Author")
+  .option("--publication-date <date>", "Publication date YYYY-MM-DD")
+  .option("--last-modified-date <date>", "Last modified date YYYY-MM-DD")
+  .option("--categories <list>", "Comma-separated categories")
+  .option("--tags <list>", "Comma-separated tags")
+  .option("--language <language>", "Language code")
+  .option("--seo-title <title>", "SEO meta title")
+  .option("--seo-description <text>", "SEO meta description")
+  .option("--social <boolean>", "Enable social channel (true/false)", parseBooleanOption)
+  .option("--blog <boolean>", "Enable blog channel (true/false)", parseBooleanOption)
+  .option("--expected-revision <hash>", "Reject stale edits unless semantic content revision matches")
+  .description("Update blog fields/frontmatter and reset approval; never publishes")
+  .action(async (options: Record<string, any>) => {
+    try {
+      const app = createApplicationService(runtimeConfig)
+      const blog: Record<string, unknown> = options.blogFile
+        ? JSON.parse(await readFile(options.blogFile, "utf8")) as Record<string, unknown>
+        : {}
+      if (!options.blogFile) {
+        if (options.title !== undefined) blog.title = options.title
+        if (options.slug !== undefined) blog.slug = options.slug
+        if (options.excerpt !== undefined) blog.excerpt = options.excerpt
+        if (options.bodyFile) blog.body = await readFile(options.bodyFile, "utf8")
+        else if (options.body !== undefined) blog.body = options.body
+        if (options.author !== undefined) blog.author = options.author
+        if (options.publicationDate !== undefined) blog.publication_date = options.publicationDate
+        if (options.lastModifiedDate !== undefined) blog.last_modified_date = options.lastModifiedDate
+        if (options.categories !== undefined) blog.categories = String(options.categories).split(",").map((item) => item.trim()).filter(Boolean)
+        if (options.tags !== undefined) blog.tags = String(options.tags).split(",").map((item) => item.trim()).filter(Boolean)
+        if (options.language !== undefined) blog.language = options.language
+        if (options.seoTitle !== undefined || options.seoDescription !== undefined) {
+          blog.seo = {
+            ...(options.seoTitle !== undefined ? { meta_title: options.seoTitle } : {}),
+            ...(options.seoDescription !== undefined ? { meta_description: options.seoDescription } : {})
+          }
+        }
+      }
+      const channels = options.social !== undefined || options.blog !== undefined
+        ? {
+            ...(options.social !== undefined ? { social: options.social } : {}),
+            ...(options.blog !== undefined ? { blog: options.blog } : {})
+          }
+        : undefined
+      const result = await app.updateBlog(options.postId, Object.keys(blog).length > 0 ? blog : undefined, channels, options.expectedRevision)
+      console.log(`${options.postId}: blog updated (revision ${result.contentRevision})`)
+    } catch (error) { handleCliError(error) }
+  })
+
+blogCommand
+  .command("qa")
+  .requiredOption("--post-id <postId>", "Calendar post identifier")
+  .description("Run blog-aware QA and print findings")
+  .action(async (options: { postId: string }) => {
+    try {
+      const app = createApplicationService(runtimeConfig)
+      printQaResult(await app.runQaPost(options.postId))
+    } catch (error) { handleCliError(error) }
+  })
+
+blogCommand
+  .command("approve")
+  .requiredOption("--post-id <postId>", "Calendar post identifier")
+  .option("--force", "Override QA failures with an explicit recorded reason", false)
+  .option("--reason <reason>", "Required reason for a QA override")
+  .description("Approve the current blog/editorial revision after QA")
+  .action(async (options: { postId: string; force: boolean; reason?: string }) => {
+    try {
+      const app = createApplicationService(runtimeConfig)
+      const result = options.force
+        ? await app.overrideApprovePost(options.postId, options.reason ?? "")
+        : await app.approvePost(options.postId)
+      console.log(`${options.postId}: approved (${result.status}, revision ${result.contentRevision})`)
+    } catch (error) { handleCliError(error) }
+  })
+
+blogCommand
+  .command("approve-publication")
+  .requiredOption("--post-id <postId>", "Calendar post identifier")
+  .description("Approve publication of the current blog revision and schedule the blog channel")
+  .action(async (options: { postId: string }) => {
+    try {
+      const app = createApplicationService(runtimeConfig)
+      const result = await app.approvePublication(options.postId, { platforms: ["blog"], allowUpdate: true })
+      console.log(JSON.stringify({ postId: result.postId, contentRevision: result.contentRevision, scheduled: result.scheduled }, null, 2))
+    } catch (error) { handleCliError(error) }
+  })
+
+blogCommand
+  .command("schedule")
+  .requiredOption("--post-id <postId>", "Calendar post identifier")
+  .requiredOption("--at <dateTime>", "ISO date/time with timezone, or now")
+  .option("--allow-update", "Explicitly allow updating an already-published article", false)
+  .description("Schedule an approved blog publication job")
+  .action(async (options: { postId: string; at: string; allowUpdate: boolean }) => {
+    try {
+      const app = createApplicationService(runtimeConfig)
+      const job = await app.schedulePublication({ postId: options.postId, platform: "blog", at: options.at, allowUpdate: options.allowUpdate })
+      console.log(`Scheduled ${job.id} for blog at ${job.scheduledAt}`)
+    } catch (error) { handleCliError(error) }
+  })
+
+contentCommand
+  .command("upload-asset")
+  .requiredOption("--post-id <postId>", "Calendar post identifier")
+  .requiredOption("--kind <kind>", "background-1.91x1, background-4x5, background-9x16, reel-shot or reel-audio")
+  .requiredOption("--file <path>", "Local media file to upload")
+  .requiredOption("--mime-type <type>", "Media MIME type")
+  .option("--credits <text>", "Image credit text")
+  .option("--ai", "Mark image as AI generated", false)
+  .option("--reel-index <index>", "1-based reel shot index", parseIntegerOption)
+  .option("--expected-revision <hash>", "Expected content revision")
+  .description("Upload/replace a validated post asset")
+  .action(async (options: Record<string, any>) => {
+    try {
+      const app = createApplicationService(runtimeConfig)
+      const data = await readFile(options.file)
+      const result = await app.uploadAsset(options.postId, {
+        assetKind: options.kind,
+        fileName: options.file.split("/").pop() ?? "upload",
+        mimeType: options.mimeType,
+        base64: data.toString("base64"),
+        imageCredits: options.credits,
+        isAi: options.ai,
+        reelShotIndex: options.reelIndex
+      }, options.expectedRevision)
+      console.log(`${options.postId}: asset stored at ${result.storedRef} (revision ${result.contentRevision})`)
+    } catch (error) { handleCliError(error) }
+  })
+
+contentCommand
+  .command("delete-asset")
+  .requiredOption("--post-id <postId>", "Calendar post identifier")
+  .requiredOption("--path <assetPath>", "Package-relative assets/ path")
+  .option("--expected-revision <hash>", "Expected content revision")
+  .description("Delete a post asset and invalidate approval/queued jobs")
+  .action(async (options: { postId: string; path: string; expectedRevision?: string }) => {
+    try {
+      const app = createApplicationService(runtimeConfig)
+      const result = await app.deleteAsset(options.postId, options.path, options.expectedRevision)
+      console.log(`${options.postId}: deleted ${result.deleted} (revision ${result.contentRevision})`)
+    } catch (error) { handleCliError(error) }
+  })
+
+contentCommand
+  .command("save-json")
+  .requiredOption("--post-id <postId>", "Calendar post identifier")
+  .requiredOption("--file <path>", "Path to a complete content.json document")
+  .option("--expected-revision <hash>", "Expected content revision")
+  .description("Validate and save content.json without bypassing QA/publication approval")
+  .action(async (options: { postId: string; file: string; expectedRevision?: string }) => {
+    try {
+      const app = createApplicationService(runtimeConfig)
+      const document = JSON.parse(await readFile(options.file, "utf8"))
+      const result = await app.saveContentJson(options.postId, document, options.expectedRevision)
+      console.log(`${options.postId}: content.json saved (revision ${result.contentRevision})`)
+    } catch (error) { handleCliError(error) }
+  })
+
+publishCommand
+  .command("worker")
+  .requiredOption("--interval <seconds>", "Polling interval in seconds", parseIntegerOption)
+  .option("--once", "Run a single scheduler tick and exit", false)
+  .description("Run the durable publication/deployment reconciliation worker")
+  .action(async (options: { interval: number; once: boolean }) => {
+    try {
+      const controller = new AbortController()
+      if (options.once) {
+        const jobs = await runPublicationWorker({
+          runtimeConfig,
+          intervalSeconds: options.interval,
+          maxTicks: 1,
+          onTick: (tick) => {
+            if (tick.error) console.error(tick.error)
+            for (const job of tick.jobs) console.log(`${job.id}: ${job.platform} ${job.postId} -> ${job.status}${job.phase ? ` (${job.phase})` : ""}`)
+          }
+        })
+        void jobs
+        return
+      }
+      process.once("SIGINT", () => controller.abort())
+      process.once("SIGTERM", () => controller.abort())
+      console.log(`Publication worker started; interval ${options.interval}s.`)
+      await runPublicationWorker({
+        runtimeConfig,
+        intervalSeconds: options.interval,
+        signal: controller.signal,
+        onTick: (tick) => {
+          if (tick.error) console.error(tick.error)
+          for (const job of tick.jobs) console.log(`${tick.at} ${job.id}: ${job.platform} ${job.postId} -> ${job.status}${job.phase ? ` (${job.phase})` : ""}`)
+        }
+      })
+    } catch (error) { handleCliError(error) }
+  })
+
+publishCommand
+  .command("reconcile")
+  .description("Reconcile pending/failed deployment states without rewriting source")
+  .action(async () => {
+    try {
+      const app = createApplicationService(runtimeConfig)
+      const jobs = await app.reconcileDeployments()
+      if (jobs.length === 0) console.log("No pending deployments.")
+      for (const job of jobs) console.log(`${job.id}: ${job.status}${job.phase ? ` (${job.phase})` : ""}`)
+    } catch (error) { handleCliError(error) }
+  })
+
 reviewCommand
   .command("serve")
   .option("--host <host>", "Interface to bind the local review server to", "127.0.0.1")
@@ -1188,6 +1553,7 @@ reviewCommand
     try {
       assertOutputRoot(defaultOutputRoot)
       const calendar = await loadCalendarFromFile(defaultCalendarPath)
+      const mcpBundle = await createMcpRuntimeBundle({ runtimeConfig })
       const server = createReviewServer({
         calendar,
         imageClient:
@@ -1212,6 +1578,8 @@ reviewCommand
         threadsOAuth: createThreadsOAuthService(),
         instagramOAuth: createInstagramOAuthService(),
         facebookOAuth: createFacebookOAuthService(),
+        mcpService: mcpBundle?.mcpService,
+        oauthService: mcpBundle?.oauth,
         runtimeConfig
       })
 
@@ -1486,6 +1854,13 @@ function printLatestRevision(session: {
   for (const line of latestRevision.diff) {
     console.log(`- ${line}`)
   }
+}
+
+function parseBooleanOption(value: string): boolean {
+  const normalized = value.trim().toLowerCase()
+  if (["true", "1", "yes", "on"].includes(normalized)) return true
+  if (["false", "0", "no", "off"].includes(normalized)) return false
+  throw new InvalidArgumentError(`Expected boolean (true/false), received "${value}"`)
 }
 
 function parseIntegerOption(value: string): number {
