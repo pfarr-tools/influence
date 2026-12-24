@@ -1,4 +1,8 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+
 import { describe, expect, it } from "vitest"
+import { z } from "zod"
 
 import { influenceScopes } from "../src/services/oauth/oauth-service.js"
 import { mcpTools } from "../src/services/mcp/tool-registry.js"
@@ -10,7 +14,7 @@ describe("MCP tool capability coverage and descriptors", () => {
     const required = [
       // Discovery and planning
       "list_weeks", "get_week", "list_month", "search_posts", "list_topics", "get_post", "get_post_status",
-      "get_plan", "validate_plan", "save_plan", "create_post_idea", "move_post", "delete_post",
+      "get_plan", "validate_plan", "save_plan", "update_week_plan", "create_post_idea", "move_post", "delete_post",
       // Content
       "scaffold_post", "scaffold_week", "generate_post", "generate_week", "generate_month",
       "mark_post_generated", "update_post", "update_blog", "save_content_json", "export_post", "get_content_json",
@@ -57,5 +61,44 @@ describe("MCP tool capability coverage and descriptors", () => {
     for (const name of names) {
       expect(name).not.toMatch(/^(shell|exec|bash|filesystem|read_file|write_file|git|http)/)
     }
+  })
+
+  it("declares canonical, client-validatable schemas for plan and content JSON documents", () => {
+    const toolByName = new Map(mcpTools.map((tool) => [tool.name, tool]))
+    const jsonSchema = (name: string) => z.toJSONSchema(toolByName.get(name)!.inputSchema, { io: "input" }) as Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+    const fixture = JSON.parse(readFileSync(join(process.cwd(), "tests/fixtures/content-plan.json"), "utf8"))
+
+    const savePlanSchema = jsonSchema("save_plan")
+    const planDocument = savePlanSchema.properties.document
+    expect(planDocument.properties.quellen.type).toBe("array")
+    expect(planDocument.properties.statuswerte.type).toBe("array")
+    expect(planDocument.properties.wochen.type).toBe("array")
+    expect(planDocument.properties.wochen.items.properties.beitraege.type).toBe("array")
+    expect(planDocument.properties.wochen.items.properties.beitraege.items.properties.redaktionsfelder.properties.bluesky_text.type).toBe("string")
+    expect(planDocument.properties.wochen.items.properties.beitraege.items.properties.blog.properties.seo.properties.no_index.type).toBe("boolean")
+    expect(toolByName.get("save_plan")!.inputSchema.safeParse({ document: fixture }).success).toBe(true)
+    const malformed = structuredClone(fixture)
+    malformed.quellen = {}
+    expect(toolByName.get("save_plan")!.inputSchema.safeParse({ document: malformed }).success).toBe(false)
+
+    const validatePlanDocument = jsonSchema("validate_plan").properties.document
+    expect(validatePlanDocument.type).toBe("object")
+    expect(validatePlanDocument.additionalProperties).toEqual({})
+    expect(toolByName.get("validate_plan")!.inputSchema.safeParse({ document: malformed }).success).toBe(true)
+
+    const saveContentDocument = jsonSchema("save_content_json").properties.document
+    expect(saveContentDocument.properties.id.type).toBe("string")
+    expect(saveContentDocument.properties.needs_input.type).toBe("boolean")
+    expect(saveContentDocument.properties.editorial_core.properties.tone.type).toBe("array")
+    expect(saveContentDocument.properties.platforms.properties.instagram.properties.carousel.type).toBe("array")
+    expect(saveContentDocument.properties.blog.properties.media.items.type).toBe("object")
+    expect(saveContentDocument.properties.blog.properties.sources.items.type).toBe("object")
+    expect(saveContentDocument.properties.blog.properties.tags.type).toBe("array")
+    expect(saveContentDocument.properties.channels.properties.social.type).toBe("boolean")
+
+    const updateWeek = toolByName.get("update_week_plan")!
+    expect(updateWeek.scopes).toEqual(["influence.content.write"])
+    expect(updateWeek.annotations.readOnlyHint).toBe(false)
+    expect(jsonSchema("update_week_plan").required).toEqual(expect.arrayContaining(["date", "expectedRevision"]))
   })
 })

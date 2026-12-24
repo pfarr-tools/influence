@@ -4,6 +4,8 @@ import type { ApplicationService } from "../app/application-service.js"
 import type { OperationManager } from "../app/operation-manager.js"
 import type { AuditLog } from "../audit/audit-log.js"
 import { DomainError, invalidInput, toDomainError } from "../app/errors.js"
+import { calendarSchema } from "../calendar/calendar-schema.js"
+import { contentPackageSchema } from "../content/content-schema.js"
 import { scopeDescriptions, type InfluenceScope, type OAuthService } from "../oauth/oauth-service.js"
 
 export interface McpToolContext {
@@ -155,7 +157,8 @@ async function runSlow(
 }
 
 const asyncOption = z.boolean().optional().describe("Run as a trackable background operation (default true). Set false to wait synchronously.")
-const progressInfo = z.record(z.string(), z.unknown()).optional().describe("Parsed JSON document, e.g. a full content package")
+const jsonObjectSchema = z.object({}).catchall(z.unknown()).describe("Any JSON object document")
+const publicationTimeSchema = z.string().regex(/^$|^([01]\d|2[0-3]):[0-5]\d$/, "Expected time HH:MM or an empty string")
 
 registerTool({
   name: "get_operation",
@@ -182,12 +185,42 @@ readTool("list_month", "Discovery and planning", "List all editorial posts for a
 readTool("search_posts", "Discovery and planning", "Search and filter posts by full text, rubric, channel, and date range.", z.object({ query: z.string().optional(), rubric: z.string().optional(), channel: z.enum(["blog", "social"]).optional(), dateFrom: dateSchema.optional(), dateTo: dateSchema.optional(), ...paginationShape }), async (args, _ctx, rt) => rt.app.searchPosts(args))
 readTool("list_topics", "Discovery and planning", "List planned editorial topics and rubrics with occurrence counts.", emptyInput, async (_args, _ctx, rt) => ({ topics: await rt.app.listTopics() }))
 readTool("list_calendar_events", "Discovery and planning", "List upcoming calendar posts between two dates (inclusive).", z.object({ dateFrom: dateSchema.optional(), dateTo: dateSchema.optional(), ...paginationShape }), async (args, _ctx, rt) => rt.app.searchPosts({ dateFrom: args.dateFrom, dateTo: args.dateTo, limit: args.limit, offset: args.offset }))
-readTool("get_post", "Discovery and planning", "Get one post's calendar metadata, content package, blog payload, assets, QA summary, approval state and jobs.", z.object({ postId: postIdSchema }), async (args, _ctx, rt) => rt.app.getPost(args.postId))
+readTool("get_post", "Discovery and planning", "Get one post's calendar metadata plus, when scaffolded, its content package, blog payload, assets, QA summary, approval state and jobs. Planned but unscaffolded posts return contentExists=false with content=null.", z.object({ postId: postIdSchema }), async (args, _ctx, rt) => rt.app.getPost(args.postId))
 readTool("get_post_status", "Discovery and planning", "Get content, QA, approval revision and publication status for a post.", z.object({ postId: postIdSchema }), async (args, _ctx, rt) => rt.app.getPostStatus(args.postId))
 readTool("get_content_json", "Content", "Read the raw validated content package JSON and its revision hash.", z.object({ postId: postIdSchema }), async (args, _ctx, rt) => rt.app.getContentJson(args.postId))
 readTool("get_plan", "Discovery and planning", "Read the validated editorial calendar document and its revision hash.", emptyInput, async (_args, _ctx, rt) => rt.app.getPlan())
-readTool("validate_plan", "Discovery and planning", "Validate an editorial calendar document without writing anything.", z.object({ document: z.record(z.string(), progressInfo.unwrap()).optional(), plan: z.record(z.string(), progressInfo.unwrap()).optional() }), async (args, _ctx, rt) => rt.app.validatePlanDocument(args.document ?? args.plan ?? {}))
-writeTool("save_plan", "Discovery and planning", "Validate and save the editorial calendar using an expected revision to prevent lost updates.", ["influence.content.write"], z.object({ document: z.record(z.string(), progressInfo.unwrap()), expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional() }), async (args, _ctx, rt) => rt.app.savePlanDocument(args.document, args.expectedRevision))
+readTool("validate_plan", "Discovery and planning", "Validate an editorial calendar document without writing anything. Reports structured domain validation errors (for example wrong array types) in the result.", z.object({ document: jsonObjectSchema.optional(), plan: jsonObjectSchema.optional().describe("Legacy alias for document.") }), async (args, _ctx, rt) => rt.app.validatePlanDocument(args.document ?? args.plan ?? {}))
+writeTool("save_plan", "Discovery and planning", "Validate and save the editorial calendar using an expected revision to prevent lost updates.", ["influence.content.write"], z.object({ document: calendarSchema, expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional().describe("Calendar revision returned by get_plan; rejects stale edits when provided.") }), async (args, _ctx, rt) => rt.app.savePlanDocument(args.document, args.expectedRevision))
+const weekPlanPatchSchema = z.object({
+  postId: postIdSchema,
+  date: dateSchema.optional().describe("Move the planned date within the same week (only for unscaffolded posts)."),
+  publicationTime: publicationTimeSchema.optional().describe("Planned publication time HH:MM or empty to clear."),
+  rubric: z.string().min(1).optional(),
+  theme: z.string().min(1).optional(),
+  concreteIdea: z.string().min(1).optional(),
+  goal: z.string().min(1).optional(),
+  channels: z.object({ social: z.boolean().optional(), blog: z.boolean().optional() }).optional()
+})
+const weekPlanNewIdeaSchema = z.object({
+  date: dateSchema,
+  rubric: z.string().min(1),
+  title: z.string().min(1).describe("Editorial theme/title of the new idea."),
+  concreteIdea: z.string().min(1).optional(),
+  publicationTime: publicationTimeSchema.optional(),
+  blog: z.boolean().optional(),
+  social: z.boolean().optional(),
+  blogExcerpt: z.string().optional(),
+  author: z.string().optional(),
+  slug: z.string().optional()
+})
+writeTool("update_week_plan", "Discovery and planning", "Atomically patch one calendar week: focus, existing post metadata and planned publication times, plus new idea entries. Requires the current revision, preserves unrelated weeks and never scaffolds or generates content unless scaffoldNewIdeas=true.", ["influence.content.write"], z.object({
+  date: dateSchema.describe("Any ISO date inside the week to update."),
+  expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).describe("Calendar revision returned by get_plan; stale revisions are rejected."),
+  focus: z.string().min(1).optional().describe("New redaktioneller_fokus for the week."),
+  postPatches: z.array(weekPlanPatchSchema).optional(),
+  newIdeas: z.array(weekPlanNewIdeaSchema).optional(),
+  scaffoldNewIdeas: z.boolean().optional().describe("Create content scaffolds for new ideas (default false). Never generates content or publishes.")
+}), async (args, _ctx, rt) => rt.app.updateWeekPlan(args))
 writeTool("create_post_idea", "Discovery and planning", "Create a new editorial idea, including blog-only or combined blog/social items, and scaffold its content package.", ["influence.content.write"], z.object({ weekDate: dateSchema, date: dateSchema, rubric: z.string().min(1), title: z.string().min(1), blog: z.boolean().optional(), social: z.boolean().optional(), blogExcerpt: z.string().optional(), author: z.string().optional(), slug: z.string().optional() }), async (args, _ctx, rt) => rt.app.createIdea(args))
 writeTool("move_post", "Discovery and planning", "Move or reschedule a post to another date/week with optional position.", ["influence.content.write"], z.object({ postId: postIdSchema, date: dateSchema, position: z.number().int().min(0).optional() }), async (args, _ctx, rt) => rt.app.movePost(args.postId, { date: args.date, position: args.position }))
 writeTool("delete_post", "Discovery and planning", "Permanently delete a post and its content directory. Requires explicit confirmation and destructive scope.", ["influence.destructive"], z.object({ postId: postIdSchema, confirm: z.boolean().describe("Must be true to confirm irreversible deletion.") }), async (args, _ctx, rt) => rt.app.deletePost(args.postId, args.confirm), { destructiveHint: true })
@@ -230,7 +263,7 @@ const structuredPatchShape = {
 }
 writeTool("update_post", "Content", "Directly edit structured content fields (or blog/channel fields) without an AI call. Resets QA/publication approval and requires expectedRevision when provided.", ["influence.content.write"], z.object({ postId: postIdSchema, patch: z.object(structuredPatchShape), expectedRevision: expectedRevisionSchema }), async (args, _ctx, rt) => rt.app.updatePost(args.postId, args.patch, args.expectedRevision))
 writeTool("update_blog", "Blog", "Update long-form blog frontmatter, Markdown body, media metadata, sources, SEO, and channels. Resets approval; never publishes.", ["influence.content.write"], z.object({ postId: postIdSchema, blog: blogSchema.optional(), channels: z.object({ social: z.boolean().optional(), blog: z.boolean().optional() }).optional(), expectedRevision: expectedRevisionSchema }), async (args, _ctx, rt) => rt.app.updateBlog(args.postId, args.blog, args.channels, args.expectedRevision))
-writeTool("save_content_json", "Content", "Save a validated complete content package JSON directly. Status and approval flags cannot be bypassed this way.", ["influence.content.write"], z.object({ postId: postIdSchema, document: z.record(z.string(), progressInfo.unwrap()), expectedRevision: expectedRevisionSchema }), async (args, _ctx, rt) => rt.app.saveContentJson(args.postId, args.document, args.expectedRevision))
+writeTool("save_content_json", "Content", "Save a validated complete content package JSON directly, preserving scalar root fields and nested arrays/blog metadata. Status, QA and publication approval flags cannot be bypassed this way.", ["influence.content.write"], z.object({ postId: postIdSchema, document: contentPackageSchema, expectedRevision: expectedRevisionSchema }), async (args, _ctx, rt) => rt.app.saveContentJson(args.postId, args.document, args.expectedRevision))
 readTool("export_post", "Content", "Export one reviewed post package and return a download reference.", z.object({ postId: postIdSchema }), async (args, _ctx, rt) => rt.app.exportPost(args.postId))
 writeTool("transition_post_status", "Content", "Move a post through allowed editorial workflow states (in Arbeit, zur Prüfung, verworfen); approval states require approval tools.", ["influence.content.write"], z.object({ postId: postIdSchema, status: z.enum(["in Arbeit", "zur Prüfung", "verworfen"]), reason: z.string().optional() }), async (args, _ctx, rt) => rt.app.transitionPostStatus(args.postId, args.status, args.reason))
 
@@ -273,7 +306,7 @@ writeTool("revoke_publication", "QA and approval", "Revoke publication permissio
 
 readTool("list_assets", "Assets and media", "List uploaded/generated assets with preview references for a post.", z.object({ postId: postIdSchema }), async (args, _ctx, rt) => {
   const post = await rt.app.getPost(args.postId)
-  return { postId: args.postId, assets: post.assets, contentRevision: post.contentRevision, filesDigest: post.filesDigest }
+  return { postId: args.postId, contentExists: post.contentExists, assets: post.assets, contentRevision: post.contentRevision, filesDigest: post.filesDigest }
 })
 writeTool("upload_asset", "Assets and media", "Upload or replace a background, reel shot, or voiceover audio asset (base64, bounded size, validated media type). ChatGPT can attach a file; it does not access a microphone.", ["influence.media.write"], z.object({ postId: postIdSchema, assetKind: z.enum(["background-1.91x1", "background-4x5", "background-9x16", "reel-audio", "reel-shot"]), fileName: z.string().min(1), mimeType: z.string().min(1), base64: z.string().min(1), imageCredits: z.string().optional(), isAi: z.boolean().optional(), reelShotIndex: z.number().int().min(1).optional(), expectedRevision: expectedRevisionSchema }), async (args, _ctx, rt) => rt.app.uploadAsset(args.postId, args, args.expectedRevision))
 writeTool("delete_asset", "Assets and media", "Delete one asset from a post; invalidates approval and queued jobs. Requires confirmation and destructive scope.", ["influence.media.write", "influence.destructive"], z.object({ postId: postIdSchema, assetPath: z.string().min(1), expectedRevision: expectedRevisionSchema, confirm: z.boolean().optional() }), async (args, _ctx, rt) => { if (!args.confirm) throw invalidInput("Asset deletion requires confirm=true."); return rt.app.deleteAsset(args.postId, args.assetPath, args.expectedRevision) }, { destructiveHint: true })
@@ -314,8 +347,23 @@ readTool("get_published_feed", "Publishing", "Read the aggregated published-cont
 
 readTool("get_blog_article", "Blog", "Read long-form blog fields, media, channels, QA and approval state for a post.", z.object({ postId: postIdSchema }), async (args, _ctx, rt) => {
   const post = await rt.app.getPost(args.postId)
+  if (!post.content) {
+    return {
+      postId: args.postId,
+      contentExists: false,
+      contentRevision: null,
+      filesDigest: null,
+      blog: post.post.blog ?? null,
+      channels: post.post.channels ?? null,
+      assets: [],
+      qaSummary: null,
+      publicationApproved: post.publicationApproved,
+      publicationJobs: post.publicationJobs
+    }
+  }
   return {
     postId: args.postId,
+    contentExists: true,
     status: post.content.status,
     contentRevision: post.contentRevision,
     filesDigest: post.filesDigest,
@@ -459,7 +507,8 @@ function extractAuditTarget(rawArgs: unknown): string | undefined {
 }
 
 function toJsonSchema(schema: z.ZodType): Record<string, unknown> {
-  const jsonSchema = z.toJSONSchema(schema) as Record<string, unknown>
+  // MCP input schemas describe accepted inputs, so defaulted fields remain optional.
+  const jsonSchema = z.toJSONSchema(schema, { io: "input" }) as Record<string, unknown>
   delete jsonSchema.$schema
   return jsonSchema
 }

@@ -80,7 +80,7 @@ describe("publication scheduler durability, leases, reschedule and cancel", () =
       visualConcept: "Konzept",
       fluxPrompt: "Calm landscape, no text, no letters",
       altText: "Alt-Text"
-    }, created.contentRevision)
+    }, created.contentRevision ?? undefined)
     const qa = await app.runQaPost(postId)
     expect(qa.errors).toEqual([])
     await app.approvePost(postId)

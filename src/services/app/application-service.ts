@@ -95,6 +95,39 @@ export interface Paginated<T> {
   offset: number
 }
 
+export interface WeekPlanPostPatch {
+  postId: string
+  date?: string
+  publicationTime?: string
+  rubric?: string
+  theme?: string
+  concreteIdea?: string
+  goal?: string
+  channels?: { social?: boolean; blog?: boolean }
+}
+
+export interface WeekPlanNewIdea {
+  date: string
+  rubric: string
+  title: string
+  concreteIdea?: string
+  publicationTime?: string
+  blog?: boolean
+  social?: boolean
+  blogExcerpt?: string
+  author?: string
+  slug?: string
+}
+
+export interface UpdateWeekPlanInput {
+  date: string
+  expectedRevision: string
+  focus?: string
+  postPatches?: WeekPlanPostPatch[]
+  newIdeas?: WeekPlanNewIdea[]
+  scaffoldNewIdeas?: boolean
+}
+
 export class ApplicationService {
   readonly outputRoot: string
   readonly calendarPath: string
@@ -254,21 +287,56 @@ export class ApplicationService {
 
   async getPost(postId: string) {
     const calendar = await this.calendar()
+    const post = getPostById(calendar, postId)
+    const contentPaths = getContentOutputPaths(this.outputRoot, post)
+    const contentExists = await pathExists(contentPaths.contentPath)
+    const postMetadata = {
+      postId: post.id,
+      date: post.datum,
+      weekday: post.wochentag,
+      rubric: post.rubrik,
+      theme: post.thema,
+      concreteIdea: post.konkrete_idee,
+      publicationTime: post.veroeffentlichungszeit ?? "",
+      calendarStatus: post.status,
+      blog: post.blog,
+      channels: post.channels
+    }
+    if (!contentExists) {
+      return {
+        post: postMetadata,
+        contentExists: false,
+        content: null,
+        contentRevision: null,
+        filesDigest: null,
+        workflow: {
+          contentGenerated: false,
+          exportGenerated: false,
+          imagesGenerated: false,
+          qaReadyForApproval: false,
+          qaRun: false,
+          reelImagesGenerated: false,
+          reelRendered: false,
+          rendered: false,
+          scaffolded: false
+        },
+        qaSummary: null,
+        publicationApproval: null,
+        publicationApproved: false,
+        publicationJobs: (await this.jobs.listForPost(postId, post.datum)).map((job) => sanitizeJob(job, this.outputRoot)),
+        assets: [],
+        previews: { renders: [], images: [], reel: null },
+        links: {
+          review: `/posts/${encodeURIComponent(postId)}`,
+          publicBaseUrl: this.runtimeConfig.publicBaseUrl ?? null
+        }
+      }
+    }
     const detail = await loadReviewPost(calendar, postId, this.outputRoot)
     const fingerprint = await this.fingerprint(detail.content, getContentOutputPaths(this.outputRoot, detail.post).baseDir)
-    const contentPaths = getContentOutputPaths(this.outputRoot, detail.post)
     return {
-      post: {
-        postId: detail.post.id,
-        date: detail.post.datum,
-        weekday: detail.post.wochentag,
-        rubric: detail.post.rubrik,
-        theme: detail.post.thema,
-        concreteIdea: detail.post.konkrete_idee,
-        publicationTime: detail.post.veroeffentlichungszeit ?? "",
-        blog: detail.post.blog,
-        channels: detail.post.channels
-      },
+      post: postMetadata,
+      contentExists: true,
       content: detail.content,
       contentRevision: fingerprint.contentRevision,
       filesDigest: fingerprint.filesDigest,
@@ -373,6 +441,94 @@ export class ApplicationService {
     })
   }
 
+  async updateWeekPlan(input: UpdateWeekPlanInput) {
+    return this.withContentLock(async () => {
+      const calendar = await this.calendar()
+      const currentRevision = computeCalendarRevision(calendar)
+      if (currentRevision !== input.expectedRevision) {
+        throw conflict("Calendar revision is stale; reload the plan and retry.", {
+          expectedRevision: input.expectedRevision,
+          currentRevision
+        })
+      }
+      const selectedWeek = getWeekForDate(calendar, input.date)
+      const next = structuredClone(calendar)
+      const week = next.wochen.find((entry) => entry.id === selectedWeek.id)
+      if (!week) throw notFound(`Week "${selectedWeek.id}" not found.`)
+      if (input.focus !== undefined) week.redaktioneller_fokus = input.focus
+
+      const updatedPostIds: string[] = []
+      for (const patch of input.postPatches ?? []) {
+        if (updatedPostIds.includes(patch.postId)) {
+          throw invalidInput(`Duplicate postId "${patch.postId}" in postPatches.`)
+        }
+        const post = week.beitraege.find((entry) => entry.id === patch.postId)
+        if (!post) throw invalidInput(`Post "${patch.postId}" is not part of week "${week.id}".`)
+        if (patch.date !== undefined) {
+          if (patch.date < week.zeitraum.von || patch.date > week.zeitraum.bis) {
+            throw invalidInput(`Date "${patch.date}" is outside selected week "${week.id}".`)
+          }
+          if (patch.date !== post.datum) {
+            const contentPath = getContentOutputPaths(this.outputRoot, post).contentPath
+            if (await pathExists(contentPath)) {
+              throw conflict("Cannot change the date of a post with existing content via update_week_plan; use move_post.")
+            }
+            post.datum = patch.date
+            post.wochentag = germanWeekday(patch.date)
+          }
+        }
+        if (patch.publicationTime !== undefined) {
+          post.veroeffentlichungszeit = patch.publicationTime
+          post.redaktionsfelder.veroeffentlichungszeit = patch.publicationTime
+        }
+        if (patch.rubric !== undefined) post.rubrik = patch.rubric
+        if (patch.theme !== undefined) post.thema = patch.theme
+        if (patch.concreteIdea !== undefined) post.konkrete_idee = patch.concreteIdea
+        if (patch.goal !== undefined) post.ziel = patch.goal
+        if (patch.channels !== undefined) {
+          post.channels = {
+            ...(post.channels ?? {}),
+            ...(patch.channels.social !== undefined ? { social: patch.channels.social } : {}),
+            ...(patch.channels.blog !== undefined ? { blog: patch.channels.blog } : {})
+          }
+        }
+        updatedPostIds.push(patch.postId)
+      }
+
+      const addedPostIds: string[] = []
+      for (const idea of input.newIdeas ?? []) {
+        if (idea.date < week.zeitraum.von || idea.date > week.zeitraum.bis) {
+          throw invalidInput(`New idea date "${idea.date}" is outside selected week "${week.id}".`)
+        }
+        const id = nextPostId(next)
+        const post = buildIdeaPostRecord(id, idea)
+        const insertionIndex = week.beitraege.findIndex((entry) => entry.datum > post.datum)
+        if (insertionIndex < 0) week.beitraege.push(post as never)
+        else week.beitraege.splice(insertionIndex, 0, post as never)
+        addedPostIds.push(id)
+      }
+      if ((input.newIdeas?.length ?? 0) > 0) {
+        next.meta.umfang.beitraege = next.wochen.reduce((sum, entry) => sum + entry.beitraege.length, 0)
+      }
+      const validated = calendarSchema.parse(next)
+      await writeJsonFile(this.calendarPath, validated)
+      const scaffoldedPostIds: string[] = []
+      if (input.scaffoldNewIdeas === true) {
+        for (const id of addedPostIds) {
+          await scaffoldPostById(validated, id, this.outputRoot)
+          scaffoldedPostIds.push(id)
+        }
+      }
+      return {
+        week: validated.wochen.find((entry) => entry.id === week.id),
+        revision: computeCalendarRevision(validated),
+        updatedPostIds,
+        addedPostIds,
+        scaffoldedPostIds
+      }
+    })
+  }
+
   async createIdea(input: {
     weekDate: string
     date: string
@@ -390,66 +546,8 @@ export class ApplicationService {
       if (input.date < week.zeitraum.von || input.date > week.zeitraum.bis) {
         throw invalidInput("Date is outside the selected week.")
       }
-      const allPosts = calendar.wochen.flatMap((entry) => entry.beitraege)
-      const maxId = allPosts.reduce((max, post) => {
-        const match = post.id.match(/^post-(\d+)$/)
-        return match ? Math.max(max, Number(match[1])) : max
-      }, 0)
-      const id = `post-${String(maxId + 1).padStart(4, "0")}`
-      const blogEnabled = input.blog === true
-      const socialEnabled = input.social ?? !blogEnabled
-      const weekday = new Intl.DateTimeFormat("de-DE", { weekday: "long", timeZone: "UTC" })
-        .format(new Date(`${input.date}T00:00:00Z`))
-      const post = {
-        id,
-        datum: input.date,
-        wochentag: weekday,
-        rubrik: input.rubric,
-        saeule: blogEnabled ? "Blog" : "Redaktion",
-        ziel: input.blogExcerpt?.trim() || input.title,
-        vorproduktion: "redaktionell",
-        plattformen_und_formate: {
-          facebook: socialEnabled ? ["feed"] : ["blog-only"],
-          instagram: socialEnabled ? ["feed"] : ["blog-only"],
-          mastodon: socialEnabled ? ["post"] : ["blog-only"],
-          ...(blogEnabled ? { blog: ["article"] } : {})
-        },
-        struktur: ["Grundidee"],
-        ki_hilfe: ["Keine"],
-        status: "Idee",
-        thema: input.title,
-        konkrete_idee: input.blogExcerpt?.trim() || input.title,
-        veroeffentlichungszeit: "",
-        redaktionsfelder: {
-          arbeitstitel: input.title,
-          facebook_text: "",
-          instagram_caption: "",
-          mastodon_text: "",
-          bluesky_text: "",
-          story_ablauf: [""],
-          reel_skript: "",
-          bildidee: "",
-          ki_bildprompt: "",
-          alt_text: "",
-          hashtags: [],
-          veroeffentlichungszeit: "",
-          asset_pfade: [],
-          notizen: ""
-        },
-        ...(blogEnabled ? {
-          blog: {
-            enabled: true,
-            title: input.title,
-            slug: input.slug ?? slugifyTitle(input.title),
-            excerpt: input.blogExcerpt ?? "",
-            body: "",
-            author: input.author ?? "",
-            categories: [],
-            tags: []
-          }
-        } : {}),
-        channels: { social: socialEnabled, blog: blogEnabled }
-      }
+      const id = nextPostId(calendar)
+      const post = buildIdeaPostRecord(id, input)
       week.beitraege.push(post as never)
       calendar.meta.umfang.beitraege = calendar.wochen.reduce((sum, entry) => sum + entry.beitraege.length, 0)
       await writeJsonFile(this.calendarPath, calendar)
@@ -1337,6 +1435,86 @@ export class ApplicationService {
   // Used by tests and workers to expose expected service boundaries.
   get reviewServiceDependencies() {
     return this.dependencies
+  }
+}
+
+function nextPostId(calendar: Calendar): string {
+  const maxId = calendar.wochen.flatMap((week) => week.beitraege).reduce((max, post) => {
+    const match = post.id.match(/^post-(\d+)$/)
+    return match ? Math.max(max, Number(match[1])) : max
+  }, 0)
+  return `post-${String(maxId + 1).padStart(4, "0")}`
+}
+
+function germanWeekday(date: string): string {
+  return new Intl.DateTimeFormat("de-DE", { weekday: "long", timeZone: "UTC" })
+    .format(new Date(`${date}T00:00:00Z`))
+}
+
+function buildIdeaPostRecord(id: string, input: {
+  date: string
+  rubric: string
+  title: string
+  blog?: boolean
+  social?: boolean
+  blogExcerpt?: string
+  author?: string
+  slug?: string
+  publicationTime?: string
+  concreteIdea?: string
+}) {
+  const blogEnabled = input.blog === true
+  const socialEnabled = input.social ?? !blogEnabled
+  const publicationTime = input.publicationTime ?? ""
+  return {
+    id,
+    datum: input.date,
+    wochentag: germanWeekday(input.date),
+    rubrik: input.rubric,
+    saeule: blogEnabled ? "Blog" : "Redaktion",
+    ziel: input.blogExcerpt?.trim() || input.title,
+    vorproduktion: "redaktionell",
+    plattformen_und_formate: {
+      facebook: socialEnabled ? ["feed"] : ["blog-only"],
+      instagram: socialEnabled ? ["feed"] : ["blog-only"],
+      mastodon: socialEnabled ? ["post"] : ["blog-only"],
+      ...(blogEnabled ? { blog: ["article"] } : {})
+    },
+    struktur: ["Grundidee"],
+    ki_hilfe: ["Keine"],
+    status: "Idee",
+    thema: input.title,
+    konkrete_idee: input.concreteIdea?.trim() || input.blogExcerpt?.trim() || input.title,
+    veroeffentlichungszeit: publicationTime,
+    redaktionsfelder: {
+      arbeitstitel: input.title,
+      facebook_text: "",
+      instagram_caption: "",
+      mastodon_text: "",
+      bluesky_text: "",
+      story_ablauf: [],
+      reel_skript: "",
+      bildidee: "",
+      ki_bildprompt: "",
+      alt_text: "",
+      hashtags: [],
+      veroeffentlichungszeit: publicationTime,
+      asset_pfade: [],
+      notizen: ""
+    },
+    ...(blogEnabled ? {
+      blog: {
+        enabled: true,
+        title: input.title,
+        slug: input.slug ?? slugifyTitle(input.title),
+        excerpt: input.blogExcerpt ?? "",
+        body: "",
+        author: input.author ?? "",
+        categories: [],
+        tags: []
+      }
+    } : {}),
+    channels: { social: socialEnabled, blog: blogEnabled }
   }
 }
 

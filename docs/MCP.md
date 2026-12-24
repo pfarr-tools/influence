@@ -193,6 +193,86 @@ Weitere Schutzmaßnahmen:
   gedacht; CIMD-Abrufe blockieren private/loopback/link-local Ziele und
   Redirects mit SSRF-Schutz.
 
+## Kalender- und Content-JSON-Roundtrip
+
+`get_plan` liefert den validierten Kalender als `{ document, revision }`.
+`validate_plan({ document })` prüft denselben Dokumenttyp ohne Schreibzugriff
+und meldet Domänenfehler strukturiert als `{ valid: false, errors: [...] }`
+(auch bei falschen Array-Typen); der Legacy-Alias `plan` bleibt für
+`validate_plan` erhalten. `save_plan({ document, expectedRevision })` validiert
+mit demselben kanonischen Schema, prüft die Revision unter der Schreibsperre
+atomar und liefert das gespeicherte Dokument samt neuer Revision. Eine stale
+Revision oder ein ungültiges Dokument führt zu einem Fehler ohne Zustands-
+änderung. Die MCP-Eingabeschemas in `tools/list` bilden die kanonischen
+Kalender- und Content-Paket-Schemas ab (inklusive Arrays, verschachtelter
+Objekte, Booleans und Strings) statt fehlerhafter verschachtelter Records.
+
+Ein vollständiger Roundtrip über den OAuth-MCP-Endpunkt:
+
+```ts
+const { document, revision } = await callTool("get_plan", {})
+const checked = await callTool("validate_plan", { document })
+if (!checked.valid) throw new Error(JSON.stringify(checked.errors))
+
+const week = document.wochen.find((entry) => entry.id === "2026-2027-W21")
+week.redaktioneller_fokus = "Gott macht Neues möglich"
+// Vorhandene IDs, übrige Wochen, optionale Blog-/Kanal-Metadaten und Arrays
+// unverändert übernehmen; nur die gewünschten Felder bearbeiten.
+
+const saved = await callTool("save_plan", {
+  document,
+  expectedRevision: revision
+})
+const reread = await callTool("get_plan", {})
+// reread.revision === saved.revision und alle nicht geänderten Wochen sind gleich.
+```
+
+Für kleine Änderungen muss nicht der gesamte Jahreskalender (ca. 1,4 MB)
+zurückgesandt werden. `update_week_plan` ändert atomar genau eine Woche,
+geprüft gegen `expectedRevision`:
+
+```ts
+await callTool("update_week_plan", {
+  date: "2026-12-28",              // beliebiges Datum innerhalb der Zielwoche
+  expectedRevision: revision,
+  focus: "Gott macht Neues möglich",
+  postPatches: [{
+    postId: "post-0141",
+    theme: "Mit dem Wochenspruch in die Woche — Weihnachten ist noch nicht vorbei.",
+    publicationTime: "09:00"
+  }],
+  newIdeas: [{
+    date: "2026-12-31",
+    rubric: "Abendgebet",
+    title: "Abendgebet — Was ich zurücklasse. Was ich Gott anvertraue.",
+    publicationTime: "18:00"
+  }]
+})
+```
+
+`update_week_plan` unterstützt vorhandene IDs (inklusive geplanter
+Veröffentlichungszeit, Rubrik, Thema, konkreter Idee und Kanälen), neue
+Ideen-Einträge mit fortlaufender ID und den Wochenfokus. Nicht betroffene
+Wochen bleiben erhalten. Neue Einträge bleiben Status `Idee` und werden ohne
+`scaffoldNewIdeas: true` weder als Content-Gerüst noch als generierter Inhalt
+angelegt; QA-Freigabe, Veröffentlichungsfreigabe und Publishing werden nie
+automatisch ausgelöst. Eine veraltete Revision oder ungültige Eingabe wird vor
+dem Schreiben abgewiesen.
+
+Das Content-Äquivalent ist `get_content_json({ postId })` →
+`save_content_json({ postId, document, expectedRevision })`. Das Content-Schema
+enthält skalare Root-Felder wie `id`, `status` und `needs_input` sowie
+verschachtelte Arrays und optionale `blog`-/`channels`-Metadaten. Beim Speichern
+werden `status` und `qa.approved` weiterhin auf sichere Arbeitsstände
+zurückgesetzt; Freigabe und Veröffentlichung bleiben separaten Scopes und
+Werkzeugen vorbehalten.
+
+`get_post` liefert auch für geplante, noch nicht gescaffoldete Beiträge die
+Kalendermetadaten mit `contentExists: false`, `content: null` und
+`contentRevision: null`; `get_post_status` meldet denselben Zustand und
+`get_qa` liefert `available: false`. Sobald ein Content-Paket existiert, sind
+`content`, Revision und QA-/Freigabedetails wie bisher enthalten.
+
 ## Werkzeugreferenz
 
 Die vollständige Abdeckungsmatrix für CLI, UI, MCP, Scopes und Tests steht in
@@ -201,7 +281,7 @@ Die vollständige Abdeckungsmatrix für CLI, UI, MCP, Scopes und Tests steht in
 - **Discovery und Planung:** `list_weeks`, `get_week`, `list_month`,
   `search_posts`, `list_topics`, `list_calendar_events`, `get_post`,
   `get_post_status`, `get_plan`, `validate_plan`, `save_plan`,
-  `create_post_idea`, `move_post`, `delete_post`
+  `update_week_plan`, `create_post_idea`, `move_post`, `delete_post`
 - **Content:** `scaffold_post`, `scaffold_week`, `generate_post`,
   `generate_week`, `generate_month`, `mark_post_generated`, `update_post`,
   `get_content_json`, `save_content_json`, `transition_post_status`,
@@ -251,6 +331,12 @@ Destructive-Scope, eine Begründung und werden auditiert.
 - **Werkzeug fehlt in ChatGPT:** Connector neu verbinden bzw.
   `tools/list` prüfen; alle Werkzeuge werden unabhängig vom aktuellen Scope
   gelistet, Schreibzugriffe lösen ggf. Step-up-Consent aus.
+- **ChatGPT nutzt nach einem Update noch das alte Plan-/Content-Schema:**
+  Connector trennen und neu verbinden (bzw. Tool-Liste im Client aktualisieren),
+  damit `tools/list` die korrigierten kanonischen Schemas lädt. Zur Kontrolle
+  muss bei `save_plan`/`save_content_json` das jeweilige Dokument-Schema Arrays
+  (z. B. `quellen`/`wochen`) und skalare Root-Felder ausweisen; anschließend
+  `get_plan` → `validate_plan` → `save_plan` → `get_plan` erneut testen.
 - **MCP deaktiviert:** `MCP_ENABLED=true`, `MCP_BASE_URL` und den
   Passkey-Gateway (`PASSKEY_DATA_DIR`) konfigurieren und Prozess neu starten.
 

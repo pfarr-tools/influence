@@ -1,10 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { createHash, createHmac, randomBytes } from "node:crypto"
-import { mkdtemp, rm, cp, mkdir, writeFile } from "node:fs/promises"
+import { mkdtemp, rm, cp, mkdir, writeFile, readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createServer as createNetServer } from "node:net"
 
+import Ajv from "ajv"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
 import { loadRuntimeConfig, type RuntimeConfig } from "../src/config/runtime-config.js"
@@ -40,6 +41,8 @@ async function freePort(): Promise<number> {
 
 describe("OAuth 2.1 + MCP Streamable HTTP", () => {
   let tempDir: string
+  let calendarPath: string
+  let contentDir: string
   let server: ReturnType<typeof createMcpStandaloneServer>
   let bundle: McpRuntimeBundle
   let base: string
@@ -47,7 +50,8 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
 
   beforeEach(async () => {
     tempDir = await mkdtemp(join(tmpdir(), "influence-mcp-test-"))
-    const calendarPath = join(tempDir, "content-plan.json")
+    calendarPath = join(tempDir, "content-plan.json")
+    contentDir = join(tempDir, "content")
     await cp(fixturePath, calendarPath)
     const port = await freePort()
     base = `http://127.0.0.1:${port}`
@@ -58,7 +62,7 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
     const runtimeConfig: RuntimeConfig = {
       ...loadRuntimeConfig(),
       calendarPath,
-      outputDir: join(tempDir, "content"),
+      outputDir: contentDir,
       stateDir: join(tempDir, "state"),
       tokenStorePath: join(tempDir, "runtime/tokens.json"),
       publicBaseUrl: base,
@@ -178,6 +182,54 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id, method, ...(params !== undefined ? { params } : {}) })
     })
     return response
+  }
+
+  let rpcId = 100
+  const nextRpcId = () => ++rpcId
+
+  async function obtainToken(scope?: string): Promise<string> {
+    const client = await register(scope)
+    const grant = await authorizeCode(client.client_id, scope)
+    const token = await exchange(client.client_id, grant.code, grant.verifier)
+    expect(token.response.status).toBe(200)
+    return token.body.access_token as string
+  }
+
+  async function openSession(token: string): Promise<string> {
+    const initResponse = await mcpRequest(token, undefined, "initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "test-client", version: "1.0.0" }
+    }, nextRpcId())
+    expect(initResponse.status).toBe(200)
+    await initResponse.json()
+    const sessionId = initResponse.headers.get("mcp-session-id")
+    expect(sessionId).toBeTruthy()
+    return sessionId!
+  }
+
+  async function listTools(token: string, sessionId: string): Promise<Array<Record<string, any>>> {
+    const response = await mcpRequest(token, sessionId, "tools/list", {}, nextRpcId())
+    expect(response.status).toBe(200)
+    const body = await response.json() as any
+    return body.result.tools as Array<Record<string, any>>
+  }
+
+  async function callTool(token: string, sessionId: string, name: string, args: unknown) {
+    const response = await mcpRequest(token, sessionId, "tools/call", { name, arguments: args }, nextRpcId())
+    const body = await response.json() as any
+    const result = body.result as Record<string, any> | undefined
+    return {
+      response,
+      body,
+      result,
+      structured: result?.structuredContent as Record<string, any> | undefined
+    }
+  }
+
+  function clientValidator(schema: Record<string, any>) {
+    const ajv = new Ajv({ allErrors: true, validateSchema: false, unknownFormats: "ignore" })
+    return ajv.compile(schema)
   }
 
   it("redirects OAuth authorization to passkey login and rejects expired passkey cookies", async () => {
@@ -596,5 +648,509 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
       fetchImpl: mismatchFetch
     })
     await expect(mismatchService.resolveClient(metadataUrl)).rejects.toMatchObject({ error: "invalid_client" })
+  })
+
+  it("advertises correct canonical JSON Schemas for plan and content documents over OAuth tools/list", async () => {
+    const token = await obtainToken("influence.read")
+    const sessionId = await openSession(token)
+    const tools = await listTools(token, sessionId)
+    const byName = new Map(tools.map((tool) => [tool.name as string, tool]))
+    for (const name of ["get_plan", "validate_plan", "save_plan", "update_week_plan", "get_content_json", "save_content_json"]) {
+      expect(byName.has(name), `missing ${name}`).toBe(true)
+      expect(() => clientValidator(byName.get(name)!.inputSchema)).not.toThrow()
+    }
+
+    const validatePlan = byName.get("validate_plan")!
+    expect(validatePlan._meta["influence/requiredScopes"]).toEqual(["influence.read"])
+    const validateDocument = validatePlan.inputSchema.properties.document
+    expect(validateDocument.type).toBe("object")
+    expect(validateDocument.properties ?? {}).toEqual({})
+    expect(validateDocument.additionalProperties).toEqual({})
+    expect(validatePlan.inputSchema.properties.plan.type).toBe("object")
+
+    const savePlan = byName.get("save_plan")!
+    expect(savePlan._meta["influence/requiredScopes"]).toEqual(["influence.content.write"])
+    const planDocument = savePlan.inputSchema.properties.document
+    expect(planDocument.type).toBe("object")
+    expect(planDocument.properties.quellen.type).toBe("array")
+    expect(planDocument.properties.quellen.items.type).toBe("object")
+    expect(planDocument.properties.quellen.items.properties.verwendung.type).toBe("array")
+    expect(planDocument.properties.quellen.items.properties.verwendung.items.type).toBe("string")
+    expect(planDocument.properties.statuswerte.type).toBe("array")
+    expect(planDocument.properties.statuswerte.items.type).toBe("string")
+    expect(planDocument.properties.wochen.type).toBe("array")
+    const weekSchema = planDocument.properties.wochen.items
+    expect(weekSchema.type).toBe("object")
+    expect(weekSchema.properties.beitraege.type).toBe("array")
+    const postSchema = weekSchema.properties.beitraege.items
+    expect(postSchema.type).toBe("object")
+    expect(postSchema.properties.plattformen_und_formate.properties.facebook.type).toBe("array")
+    expect(postSchema.properties.redaktionsfelder.properties.hashtags.type).toBe("array")
+    expect(postSchema.properties.redaktionsfelder.properties.bluesky_text.type).toBe("string")
+    expect(postSchema.properties.redaktionsfelder.required).not.toContain("bluesky_text")
+    expect(postSchema.properties.blog.properties.seo.properties.no_index.type).toBe("boolean")
+    expect(postSchema.properties.channels.properties.social.type).toBe("boolean")
+    expect(planDocument.properties.workflow.properties.monatlicher_block.properties.aufgaben.type).toBe("array")
+
+    const updateWeek = byName.get("update_week_plan")!
+    expect(updateWeek._meta["influence/requiredScopes"]).toEqual(["influence.content.write"])
+    expect(updateWeek.inputSchema.required).toEqual(expect.arrayContaining(["date", "expectedRevision"]))
+    expect(updateWeek.inputSchema.properties.postPatches.items.properties.publicationTime.type).toBe("string")
+    expect(updateWeek.inputSchema.properties.newIdeas.items.properties.blog.type).toBe("boolean")
+
+    const saveContent = byName.get("save_content_json")!
+    expect(saveContent._meta["influence/requiredScopes"]).toEqual(["influence.content.write"])
+    const contentDocument = saveContent.inputSchema.properties.document
+    expect(contentDocument.type).toBe("object")
+    expect(contentDocument.properties.id.type).toBe("string")
+    expect(contentDocument.properties.status.type).toBe("string")
+    expect(contentDocument.properties.status.enum).toContain("in Arbeit")
+    expect(contentDocument.properties.needs_input.type).toBe("boolean")
+    expect(contentDocument.properties.editorial_core.properties.tone.type).toBe("array")
+    expect(contentDocument.properties.editorial_core.properties.tone.items.type).toBe("string")
+    expect(contentDocument.properties.platforms.properties.instagram.properties.carousel.type).toBe("array")
+    expect(contentDocument.properties.platforms.properties.instagram.properties.carousel.items.type).toBe("object")
+    expect(contentDocument.properties.platforms.properties.instagram.properties.carousel.items.properties.text.type).toBe("string")
+    expect(contentDocument.properties.blog.type).toBe("object")
+    expect(contentDocument.properties.blog.properties.tags.type).toBe("array")
+    expect(contentDocument.properties.blog.properties.tags.items.type).toBe("string")
+    expect(contentDocument.properties.blog.properties.media.type).toBe("array")
+    expect(contentDocument.properties.blog.properties.media.items.type).toBe("object")
+    expect(contentDocument.properties.blog.properties.sources.type).toBe("array")
+    expect(contentDocument.properties.blog.properties.sources.items.type).toBe("object")
+    expect(contentDocument.properties.blog.properties.site_metadata.type).toBe("object")
+    expect(contentDocument.properties.channels.properties.social.type).toBe("boolean")
+    expect(contentDocument.properties.channels.properties.blog.type).toBe("boolean")
+    expect(contentDocument.required).not.toContain("blog")
+    expect(contentDocument.required).not.toContain("channels")
+    expect(contentDocument.properties.platforms.required).not.toContain("bluesky")
+  })
+
+  it("round-trips a full annual plan through validate_plan and save_plan with revision and malformed-input protection", async () => {
+    const token = await obtainToken("influence.read influence.content.write")
+    const sessionId = await openSession(token)
+    const tools = await listTools(token, sessionId)
+    const byName = new Map(tools.map((tool) => [tool.name as string, tool]))
+    const validateSavePlanArgs = clientValidator(byName.get("save_plan")!.inputSchema)
+    const validateSaveContentArgs = clientValidator(byName.get("save_content_json")!.inputSchema)
+
+    const planCall = await callTool(token, sessionId, "get_plan", {})
+    expect(planCall.response.status).toBe(200)
+    expect(planCall.result?.isError).toBeUndefined()
+    const original = planCall.structured as { document: any; revision: string }
+    expect(original.document.wochen).toHaveLength(52)
+    expect(original.document.quellen).toBeInstanceOf(Array)
+    expect(original.document.meta.umfang.beitraege).toBe(364)
+    expect(validateSavePlanArgs({ document: original.document, expectedRevision: original.revision })).toBe(true)
+
+    const validated = await callTool(token, sessionId, "validate_plan", { document: original.document })
+    expect(validated.result?.isError).toBeUndefined()
+    expect(validated.structured).toMatchObject({ valid: true, errors: [], weeks: 52, posts: 364 })
+    const legacyValidated = await callTool(token, sessionId, "validate_plan", { plan: original.document })
+    expect(legacyValidated.structured).toMatchObject({ valid: true, errors: [], weeks: 52, posts: 364 })
+
+    const modified = structuredClone(original.document)
+    const untouchedWeeks = new Map(modified.wochen.map((week: any) => [week.id, JSON.stringify(week)]))
+    const week = modified.wochen.find((entry: any) => entry.id === "2026-2027-W21")
+    expect(week).toBeTruthy()
+    untouchedWeeks.delete(week.id)
+    week.redaktioneller_fokus = "Gott macht Neues möglich"
+    const updatedThemes: Record<string, string> = {
+      "post-0141": "Mit dem Wochenspruch in die Woche — Weihnachten ist noch nicht vorbei.",
+      "post-0142": "Ein Lied, das mich begleitet — Jon Guerra – Love Goes On",
+      "post-0143": "Mittwochsserie — Du musst dieses Jahr nichts mehr schaffen.",
+      "post-0144": "Jahresrückblick — Und? Ist alles neu geworden? (Offb 21,5)",
+      "post-0145": "Jahreslosung 2027 — Du musst nicht wissen, was kommt. (Jes 41,10)",
+      "post-0146": "Predigt-Preview — Was Gott uns für dieses Jahr verspricht",
+      "post-0147": "Wochenspruch – meditativ — Das Licht bleibt."
+    }
+    for (const post of week.beitraege) {
+      expect(updatedThemes[post.id]).toBeTruthy()
+      post.thema = updatedThemes[post.id]
+      post.veroeffentlichungszeit = "09:00"
+      post.redaktionsfelder.veroeffentlichungszeit = "09:00"
+    }
+    const post0141 = week.beitraege.find((post: any) => post.id === "post-0141")
+    post0141.blog = {
+      enabled: true,
+      title: "Weihnachten ist noch nicht vorbei",
+      slug: "weihnachten-ist-noch-nicht-vorbei",
+      tags: ["Weihnachten", "Wochenspruch"],
+      media_paths: ["assets/lead.webp"],
+      seo: { no_index: true }
+    }
+    post0141.channels = { social: true, blog: true }
+    const template = structuredClone(week.beitraege[0])
+    const newIdea = (id: string, datum: string, rubrik: string, thema: string) => ({
+      ...structuredClone(template),
+      id,
+      datum,
+      wochentag: new Intl.DateTimeFormat("de-DE", { weekday: "long", timeZone: "UTC" }).format(new Date(`${datum}T00:00:00Z`)),
+      rubrik,
+      thema,
+      konkrete_idee: thema,
+      status: "Idee",
+      veroeffentlichungszeit: "18:00",
+      redaktionsfelder: {
+        ...structuredClone(template.redaktionsfelder),
+        arbeitstitel: thema,
+        veroeffentlichungszeit: "18:00"
+      }
+    })
+    const eveningDec31 = newIdea("post-0365", "2026-12-31", "Abendgebet", "Abendgebet — Was ich zurücklasse. Was ich Gott anvertraue.")
+    const eveningJan1 = newIdea("post-0366", "2027-01-01", "Monatsspruch", "Monatsspruch — Gott sprach: Es werde Licht! (Gen 1,3)")
+    week.beitraege.splice(week.beitraege.findIndex((post: any) => post.id === "post-0145"), 0, eveningDec31)
+    week.beitraege.splice(week.beitraege.findIndex((post: any) => post.id === "post-0146"), 0, eveningJan1)
+    modified.meta.umfang.beitraege = 366
+
+    const modifiedValidation = await callTool(token, sessionId, "validate_plan", { document: modified })
+    expect(modifiedValidation.structured).toMatchObject({ valid: true, weeks: 52, posts: 366 })
+    const saveCall = await callTool(token, sessionId, "save_plan", { document: modified, expectedRevision: original.revision })
+    expect(saveCall.result?.isError).toBeUndefined()
+    expect(saveCall.structured?.revision).not.toBe(original.revision)
+    expect(saveCall.structured?.document.meta.umfang.beitraege).toBe(366)
+    const savedRevision = saveCall.structured!.revision as string
+    const savedBytes = await readFile(calendarPath, "utf8")
+
+    const reread = await callTool(token, sessionId, "get_plan", {})
+    expect(reread.structured?.revision).toBe(savedRevision)
+    const rereadDocument = reread.structured!.document
+    expect(rereadDocument.meta.umfang.beitraege).toBe(366)
+    const rereadWeek = rereadDocument.wochen.find((entry: any) => entry.id === "2026-2027-W21")
+    expect(rereadWeek.redaktioneller_fokus).toBe("Gott macht Neues möglich")
+    expect(rereadWeek.beitraege.map((post: any) => post.id)).toEqual([
+      "post-0141", "post-0142", "post-0143", "post-0144",
+      "post-0365", "post-0145", "post-0366", "post-0146", "post-0147"
+    ])
+    for (const post of rereadWeek.beitraege) {
+      if (updatedThemes[post.id]) {
+        expect(post.thema).toBe(updatedThemes[post.id])
+        expect(post.veroeffentlichungszeit).toBe("09:00")
+      }
+    }
+    const rereadPost0141 = rereadWeek.beitraege.find((post: any) => post.id === "post-0141")
+    expect(rereadPost0141.blog).toMatchObject({
+      enabled: true,
+      title: "Weihnachten ist noch nicht vorbei",
+      slug: "weihnachten-ist-noch-nicht-vorbei",
+      tags: ["Weihnachten", "Wochenspruch"],
+      media_paths: ["assets/lead.webp"],
+      seo: { no_index: true }
+    })
+    expect(rereadPost0141.channels).toEqual({ social: true, blog: true })
+    const addedDec31 = rereadWeek.beitraege.find((post: any) => post.id === "post-0365")
+    expect(addedDec31).toMatchObject({ rubrik: "Abendgebet", veroeffentlichungszeit: "18:00", status: "Idee" })
+    expect(addedDec31.redaktionsfelder.veroeffentlichungszeit).toBe("18:00")
+    for (const [id, before] of untouchedWeeks) {
+      expect(JSON.stringify(rereadDocument.wochen.find((entry: any) => entry.id === id)), `unchanged week ${id}`).toBe(before)
+    }
+    await expect(readFile(join(contentDir, "2026-12-31", "post-0365", "content.json"), "utf8")).rejects.toThrow()
+
+    const unscaffoldedPost = await callTool(token, sessionId, "get_post", { postId: "post-0365" })
+    expect(unscaffoldedPost.structured).toMatchObject({
+      contentExists: false,
+      content: null,
+      contentRevision: null,
+      filesDigest: null
+    })
+    expect(unscaffoldedPost.structured?.post).toMatchObject({
+      postId: "post-0365",
+      date: "2026-12-31",
+      rubric: "Abendgebet",
+      publicationTime: "18:00"
+    })
+    expect(unscaffoldedPost.structured?.workflow.scaffolded).toBe(false)
+    const unscaffoldedStatus = await callTool(token, sessionId, "get_post_status", { postId: "post-0365" })
+    expect(unscaffoldedStatus.structured).toMatchObject({ postId: "post-0365", contentExists: false, status: "Idee" })
+    const unscaffoldedQa = await callTool(token, sessionId, "get_qa", { postId: "post-0365" })
+    expect(unscaffoldedQa.structured).toMatchObject({ postId: "post-0365", available: false })
+
+    const stale = await callTool(token, sessionId, "save_plan", { document: original.document, expectedRevision: original.revision })
+    expect(stale.result?.isError).toBe(true)
+    expect(stale.result?.content?.[0]?.text).toMatch(/stale|conflict/i)
+    expect(await readFile(calendarPath, "utf8")).toBe(savedBytes)
+
+    const malformed = structuredClone(original.document)
+    malformed.quellen = {}
+    malformed.statuswerte = "Idee"
+    malformed.wochen = {}
+    const malformedValidation = await callTool(token, sessionId, "validate_plan", { document: malformed })
+    expect(malformedValidation.result?.isError).toBeUndefined()
+    expect(malformedValidation.structured?.valid).toBe(false)
+    const errorPaths = (malformedValidation.structured?.errors as Array<{ path: string }>).map((error) => error.path)
+    expect(errorPaths).toEqual(expect.arrayContaining(["quellen", "statuswerte", "wochen"]))
+    expect(await readFile(calendarPath, "utf8")).toBe(savedBytes)
+    const malformedSave = await callTool(token, sessionId, "save_plan", { document: malformed, expectedRevision: savedRevision })
+    expect(malformedSave.result?.isError).toBe(true)
+    expect(await readFile(calendarPath, "utf8")).toBe(savedBytes)
+    expect(validateSaveContentArgs({ postId: "post-0001", document: {} })).toBe(false)
+  })
+
+  it("performs week-scoped revision-checked planning mutations without scaffolding or generating content", async () => {
+    const token = await obtainToken("influence.read influence.content.write")
+    const sessionId = await openSession(token)
+    const original = (await callTool(token, sessionId, "get_plan", {})).structured as { document: any; revision: string }
+    const originalWeek = structuredClone(original.document.wochen.find((entry: any) => entry.id === "2026-2027-W21"))
+
+    const updated = await callTool(token, sessionId, "update_week_plan", {
+      date: "2026-12-28",
+      expectedRevision: original.revision,
+      focus: "Gott macht Neues möglich",
+      postPatches: [{
+        postId: "post-0141",
+        theme: "Mit dem Wochenspruch in die Woche — Weihnachten ist noch nicht vorbei.",
+        publicationTime: "09:00"
+      }],
+      newIdeas: [
+        {
+          date: "2026-12-31",
+          rubric: "Abendgebet",
+          title: "Abendgebet — Was ich zurücklasse. Was ich Gott anvertraue.",
+          publicationTime: "18:00"
+        },
+        {
+          date: "2027-01-01",
+          rubric: "Monatsspruch",
+          title: "Monatsspruch — Gott sprach: Es werde Licht! (Gen 1,3)",
+          publicationTime: "18:00"
+        }
+      ]
+    })
+    expect(updated.result?.isError).toBeUndefined()
+    expect(updated.structured?.updatedPostIds).toEqual(["post-0141"])
+    expect(updated.structured?.addedPostIds).toEqual(["post-0365", "post-0366"])
+    expect(updated.structured?.scaffoldedPostIds).toEqual([])
+    expect(updated.structured?.revision).not.toBe(original.revision)
+    const updatedWeek = updated.structured?.week
+    expect(updatedWeek.redaktioneller_fokus).toBe("Gott macht Neues möglich")
+    expect(updatedWeek.beitraege.map((post: any) => post.id)).toEqual([
+      "post-0141", "post-0142", "post-0143", "post-0144",
+      "post-0365", "post-0145", "post-0366", "post-0146", "post-0147"
+    ])
+    const patched = updatedWeek.beitraege.find((post: any) => post.id === "post-0141")
+    expect(patched.thema).toBe("Mit dem Wochenspruch in die Woche — Weihnachten ist noch nicht vorbei.")
+    expect(patched.veroeffentlichungszeit).toBe("09:00")
+    expect(patched.redaktionsfelder.veroeffentlichungszeit).toBe("09:00")
+    expect(patched.liturgische_quelle).toEqual(originalWeek.beitraege.find((post: any) => post.id === "post-0141").liturgische_quelle)
+    for (const id of ["post-0365", "post-0366"]) {
+      const post = updatedWeek.beitraege.find((entry: any) => entry.id === id)
+      expect(post).toMatchObject({ status: "Idee", veroeffentlichungszeit: "18:00" })
+      expect(post.redaktionsfelder).toMatchObject({
+        facebook_text: "", instagram_caption: "", mastodon_text: "", veroeffentlichungszeit: "18:00"
+      })
+    }
+    await expect(readFile(join(contentDir, "2026-12-31", "post-0365", "content.json"), "utf8")).rejects.toThrow()
+    await expect(readFile(join(contentDir, "2027-01-01", "post-0366", "content.json"), "utf8")).rejects.toThrow()
+
+    const reread = (await callTool(token, sessionId, "get_plan", {})).structured as { document: any; revision: string }
+    expect(reread.revision).toBe(updated.structured?.revision)
+    expect(reread.document.meta.umfang.beitraege).toBe(366)
+    for (const week of original.document.wochen) {
+      if (week.id === "2026-2027-W21") continue
+      expect(JSON.stringify(reread.document.wochen.find((entry: any) => entry.id === week.id))).toBe(JSON.stringify(week))
+    }
+    const savedBytes = await readFile(calendarPath, "utf8")
+
+    const stale = await callTool(token, sessionId, "update_week_plan", {
+      date: "2026-12-28",
+      expectedRevision: original.revision,
+      focus: "Veralteter Fokus"
+    })
+    expect(stale.result?.isError).toBe(true)
+    expect(stale.result?.content?.[0]?.text).toMatch(/stale|conflict/i)
+    expect(await readFile(calendarPath, "utf8")).toBe(savedBytes)
+
+    const wrongWeekPost = await callTool(token, sessionId, "update_week_plan", {
+      date: "2026-12-28",
+      expectedRevision: reread.revision,
+      postPatches: [{ postId: "post-0001", theme: "Nicht in dieser Woche" }]
+    })
+    expect(wrongWeekPost.result?.isError).toBe(true)
+    expect(await readFile(calendarPath, "utf8")).toBe(savedBytes)
+
+    const outsideWeekIdea = await callTool(token, sessionId, "update_week_plan", {
+      date: "2026-12-28",
+      expectedRevision: reread.revision,
+      newIdeas: [{ date: "2027-02-01", rubric: "Abendgebet", title: "Außerhalb der Woche" }]
+    })
+    expect(outsideWeekIdea.result?.isError).toBe(true)
+    const badTime = await callTool(token, sessionId, "update_week_plan", {
+      date: "2026-12-28",
+      expectedRevision: reread.revision,
+      postPatches: [{ postId: "post-0141", publicationTime: "25:99" }]
+    })
+    expect(badTime.result?.isError).toBe(true)
+    expect(await readFile(calendarPath, "utf8")).toBe(savedBytes)
+
+    const scaffolded = await callTool(token, sessionId, "update_week_plan", {
+      date: "2026-08-10",
+      expectedRevision: reread.revision,
+      newIdeas: [{ date: "2026-08-15", rubric: "Abendgebet", title: "Neue Abendidee", publicationTime: "18:00" }],
+      scaffoldNewIdeas: true
+    })
+    expect(scaffolded.result?.isError).toBeUndefined()
+    expect(scaffolded.structured?.addedPostIds).toEqual(["post-0367"])
+    expect(scaffolded.structured?.scaffoldedPostIds).toEqual(["post-0367"])
+    const scaffoldedContent = JSON.parse(await readFile(join(contentDir, "2026-08-15", "post-0367", "content.json"), "utf8"))
+    expect(scaffoldedContent.id).toBe("post-0367")
+    expect(scaffoldedContent.status).toBe("in Arbeit")
+  })
+
+  it("round-trips legacy social-only and combined blog/social content JSON without bypassing approval state", async () => {
+    const token = await obtainToken("influence.read influence.content.write")
+    const sessionId = await openSession(token)
+    const tools = await listTools(token, sessionId)
+    const byName = new Map(tools.map((tool) => [tool.name as string, tool]))
+    const validateSaveContentArgs = clientValidator(byName.get("save_content_json")!.inputSchema)
+
+    // Legacy social-only package (no blog, optional fields omitted).
+    const scaffold = await callTool(token, sessionId, "scaffold_post", { postId: "post-0001" })
+    expect(scaffold.result?.isError).toBeUndefined()
+    const initialSocial = (await callTool(token, sessionId, "get_content_json", { postId: "post-0001" })).structured as any
+    expect(initialSocial.document.id).toBe("post-0001")
+    expect(initialSocial.document.blog).toBeUndefined()
+    expect(initialSocial.document.channels).toBeUndefined()
+    const modifiedSocial = structuredClone(initialSocial.document)
+    modifiedSocial.status = "freigegeben"
+    modifiedSocial.qa = { warnings: [], approved: true }
+    modifiedSocial.editorial_core.title = "Überarbeiteter Titel"
+    modifiedSocial.platforms.facebook.text = "Direkt gespeichert"
+    modifiedSocial.visual.formats = ["4:5", "9:16"]
+    expect(validateSaveContentArgs({
+      postId: "post-0001",
+      document: modifiedSocial,
+      expectedRevision: initialSocial.contentRevision
+    })).toBe(true)
+    const savedSocial = await callTool(token, sessionId, "save_content_json", {
+      postId: "post-0001",
+      document: modifiedSocial,
+      expectedRevision: initialSocial.contentRevision
+    })
+    expect(savedSocial.result?.isError).toBeUndefined()
+    expect(savedSocial.structured?.document.status).toBe("in Arbeit")
+    expect(savedSocial.structured?.document.qa.approved).toBe(false)
+    expect(savedSocial.structured?.document.editorial_core.title).toBe("Überarbeiteter Titel")
+    expect(savedSocial.structured?.document.platforms.facebook.text).toBe("Direkt gespeichert")
+    expect(savedSocial.structured?.document.visual.formats).toEqual(["4:5", "9:16"])
+    expect(savedSocial.structured?.document.blog).toBeUndefined()
+    expect(savedSocial.structured?.contentRevision).not.toBe(initialSocial.contentRevision)
+    const socialBytes = await readFile(join(contentDir, "2026-08-10", "post-0001", "content.json"), "utf8")
+
+    const socialReread = (await callTool(token, sessionId, "get_content_json", { postId: "post-0001" })).structured as any
+    expect(socialReread.contentRevision).toBe(savedSocial.structured?.contentRevision)
+    expect(socialReread.document.editorial_core.title).toBe("Überarbeiteter Titel")
+    expect(socialReread.document.blog).toBeUndefined()
+
+    const staleSocial = await callTool(token, sessionId, "save_content_json", {
+      postId: "post-0001",
+      document: modifiedSocial,
+      expectedRevision: initialSocial.contentRevision
+    })
+    expect(staleSocial.result?.isError).toBe(true)
+    expect(staleSocial.result?.content?.[0]?.text).toMatch(/stale|conflict/i)
+    expect(await readFile(join(contentDir, "2026-08-10", "post-0001", "content.json"), "utf8")).toBe(socialBytes)
+
+    const malformedSocial = structuredClone(socialReread.document)
+    malformedSocial.platforms.instagram.carousel = {}
+    const malformedSocialSave = await callTool(token, sessionId, "save_content_json", {
+      postId: "post-0001",
+      document: malformedSocial,
+      expectedRevision: socialReread.contentRevision
+    })
+    expect(malformedSocialSave.result?.isError).toBe(true)
+    expect(await readFile(join(contentDir, "2026-08-10", "post-0001", "content.json"), "utf8")).toBe(socialBytes)
+
+    // Combined blog/social package with nested arrays, scalar root fields and channels.
+    const created = await callTool(token, sessionId, "create_post_idea", {
+      weekDate: "2026-08-10",
+      date: "2026-08-12",
+      rubric: "Blog",
+      title: "Kombinierter Beitrag",
+      blog: true,
+      social: true,
+      blogExcerpt: "Kurz",
+      author: "Redaktion"
+    })
+    expect(created.result?.isError).toBeUndefined()
+    const createdPost = created.structured as any
+    expect(createdPost.content.channels).toEqual({ social: true, blog: true })
+    const postId = createdPost.post.postId
+    const initialCombined = (await callTool(token, sessionId, "get_content_json", { postId })).structured as any
+    expect(initialCombined.document.blog).toBeTruthy()
+    expect(initialCombined.document.channels).toEqual({ social: true, blog: true })
+    const modifiedCombined = structuredClone(initialCombined.document)
+    modifiedCombined.status = "freigegeben"
+    modifiedCombined.qa = { warnings: [], approved: true }
+    modifiedCombined.blog.body = "Ein Absatz.\n\nNoch ein Absatz."
+    modifiedCombined.blog.tags = ["Gemeinde", "Test"]
+    modifiedCombined.blog.categories = ["Kirche"]
+    modifiedCombined.blog.sources = [{ title: "Quelle", url: "https://example.org/source", note: "Hinweis" }]
+    modifiedCombined.blog.media = [{ path: "assets/lead.webp", alt_text: "Beschreibung", credit: "Foto", role: "lead" }]
+    modifiedCombined.blog.site_metadata = { layout: "article.njk", featured: true, order: 2, aliases: ["a", "b"] }
+    modifiedCombined.platforms.instagram.carousel = [{ type: "text", text: "Karte 1" }, { type: "text", text: "Karte 2" }]
+    expect(validateSaveContentArgs({
+      postId,
+      document: modifiedCombined,
+      expectedRevision: initialCombined.contentRevision
+    })).toBe(true)
+    const savedCombined = await callTool(token, sessionId, "save_content_json", {
+      postId,
+      document: modifiedCombined,
+      expectedRevision: initialCombined.contentRevision
+    })
+    expect(savedCombined.result?.isError).toBeUndefined()
+    expect(savedCombined.structured?.document.status).toBe("in Arbeit")
+    expect(savedCombined.structured?.document.qa.approved).toBe(false)
+    expect(savedCombined.structured?.document.channels).toEqual({ social: true, blog: true })
+    expect(savedCombined.structured?.document.blog.body).toContain("Noch ein Absatz.")
+    expect(savedCombined.structured?.document.blog.tags).toEqual(["Gemeinde", "Test"])
+    expect(savedCombined.structured?.document.blog.sources).toEqual([{ title: "Quelle", url: "https://example.org/source", note: "Hinweis" }])
+    expect(savedCombined.structured?.document.blog.media).toEqual([{ path: "assets/lead.webp", alt_text: "Beschreibung", credit: "Foto", role: "lead" }])
+    expect(savedCombined.structured?.document.blog.site_metadata).toEqual({ layout: "article.njk", featured: true, order: 2, aliases: ["a", "b"] })
+    expect(savedCombined.structured?.document.platforms.instagram.carousel).toHaveLength(2)
+
+    const combinedReread = (await callTool(token, sessionId, "get_content_json", { postId })).structured as any
+    expect(combinedReread.contentRevision).toBe(savedCombined.structured?.contentRevision)
+    expect(combinedReread.document.blog.tags).toEqual(["Gemeinde", "Test"])
+    expect(combinedReread.document.platforms.instagram.carousel).toHaveLength(2)
+    const approval = await callTool(token, sessionId, "get_qa", { postId })
+    expect(approval.structured).toMatchObject({ postId, available: false })
+    const status = await callTool(token, sessionId, "get_post_status", { postId })
+    expect(status.structured?.status).toBe("in Arbeit")
+    expect(status.structured?.publicationApproved).toBe(false)
+  })
+
+  it("keeps read-only and content-write OAuth tokens from mutating plans, approvals, or publication", async () => {
+    const readToken = await obtainToken("influence.read")
+    const readSession = await openSession(readToken)
+    const calendarBefore = await readFile(calendarPath, "utf8")
+    for (const [name, args] of [
+      ["save_plan", { document: {} }],
+      ["update_week_plan", { date: "2026-12-28", expectedRevision: "a".repeat(64), focus: "X" }],
+      ["save_content_json", { postId: "post-0001", document: {} }]
+    ] as const) {
+      const denied = await callTool(readToken, readSession, name, args)
+      expect(denied.response.status).toBe(403)
+      expect(denied.response.headers.get("www-authenticate")).toContain('error="insufficient_scope"')
+      expect(denied.body.error.data.required_scopes).toEqual(["influence.content.write"])
+    }
+    expect(await readFile(calendarPath, "utf8")).toBe(calendarBefore)
+
+    const writeToken = await obtainToken("influence.read influence.content.write")
+    const writeSession = await openSession(writeToken)
+    for (const [name, args, requiredScopes] of [
+      ["approve_post", { postId: "post-0001" }, ["influence.approve"]],
+      ["approve_publication", { postId: "post-0001" }, ["influence.approve", "influence.publish"]],
+      ["publish_now", { postId: "post-0001", platform: "mastodon", confirm: true }, ["influence.publish"]],
+      ["schedule_publication", { postId: "post-0001", platform: "mastodon", at: "2026-08-11T09:00:00Z" }, ["influence.publish"]]
+    ] as const) {
+      const denied = await callTool(writeToken, writeSession, name, args)
+      expect(denied.response.status).toBe(403)
+      expect(denied.response.headers.get("www-authenticate")).toContain('error="insufficient_scope"')
+      expect(denied.body.error.data.required_scopes).toEqual(requiredScopes)
+    }
+    expect(await readFile(calendarPath, "utf8")).toBe(calendarBefore)
+    await expect(readFile(join(contentDir, "2026-08-10", "post-0001", "content.json"), "utf8")).rejects.toThrow()
+    await expect(readFile(join(contentDir, "publication-jobs.json"), "utf8")).rejects.toThrow()
   })
 })

@@ -204,7 +204,7 @@ describe("blog scheduling and publication workflow through ApplicationService", 
     expect((await git(tempDir, ["--git-dir", bare, "rev-list", "--count", "main"])).trim()).toBe("2")
 
     const current = await app.getPost(postId)
-    await app.updateBlog(postId, { body: "Aktualisierte Fassung." }, undefined, current.contentRevision)
+    await app.updateBlog(postId, { body: "Aktualisierte Fassung." }, undefined, current.contentRevision ?? undefined)
     await expect(app.schedulePublication({ postId, platform: "blog", at: "2026-08-11T09:00:00+02:00" }))
       .rejects.toThrow(/freigeben|freigegeben/i)
     const qa = await app.runQaPost(postId)

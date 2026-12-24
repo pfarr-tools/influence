@@ -18,8 +18,9 @@ bestehenden Content-/Publishing-Services).
 | Kalender laden/Revision | `influence plan validate` / `get_plan` | Wochen-/Plan-Ansicht | `get_plan`, `validate_plan` | `influence.read` | `calendar-service`, `oauth-mcp`, `mcp-tool-coverage` |
 | Wochen/Monate auflisten | `calendar list-week`, `calendar list-month` | Wochenübersicht | `list_weeks`, `get_week`, `list_month`, `list_calendar_events` | `influence.read` | `calendar-service`, `review-api-routes` |
 | Suche/Themen | `search_posts`, `list_topics` | Filter (UI) | `search_posts`, `list_topics` | `influence.read` | `mcp-tool-coverage` |
-| Beitragsdetails/Status | `influence content scaffold ...` | Beitragsansicht | `get_post`, `get_post_status` | `influence.read` | `review-service`, `oauth-mcp` |
-| Plan bearbeiten | JSON-Datei/`save_plan` | JSON-Editor `/api/plan/json` | `save_plan` (mit `expectedRevision`) | `influence.content.write` | `review-api-routes`, `storage-revision-blog` |
+| Beitragsdetails/Status | `influence content scaffold ...` | Beitragsansicht | `get_post`, `get_post_status` (auch ungescaffoldet mit `contentExists: false`) | `influence.read` | `review-service`, `oauth-mcp` |
+| Plan bearbeiten | JSON-Datei/`save_plan` | JSON-Editor `/api/plan/json` | `save_plan` (mit `expectedRevision`) | `influence.content.write` | `review-api-routes`, `storage-revision-blog`, `oauth-mcp` |
+| Woche gezielt planen | – | – | `update_week_plan` (mit `expectedRevision`, atomar) | `influence.content.write` | `oauth-mcp`, `mcp-tool-coverage` |
 | Idee anlegen | `blog create` | „Neue Idee“ | `create_post_idea` | `influence.content.write` | `oauth-mcp`, `review-api-routes` |
 | Verschieben/Termin | `move_post` | Drag & Drop / Termin ändern | `move_post` | `influence.content.write` | `review-service` |
 | Löschen | `delete_post` (MCP/CLI-Methode) | Beitrag löschen | `delete_post` (`confirm=true`) | `influence.destructive` | `mcp-tool-coverage` |
@@ -32,7 +33,7 @@ bestehenden Content-/Publishing-Services).
 | Generieren post/week/month | `content generate`, `generate-week`, `generate-month` | Workflow-Aktionen | `generate_post`, `generate_week`, `generate_month` (async) | `influence.content.write` | `content-generator` |
 | Manuell als generiert markieren | `content mark-generated` | Workflow-Aktion | `mark_post_generated` | `influence.content.write` | `content-manual` |
 | Strukturierte Felder direkt bearbeiten | `blog update` / `content save-json` / Chat | Beitragseditor inkl. Blog-Abschnitt | `update_post` (Patch, `expectedRevision`), `update_blog`, `update_blog_article` | `influence.content.write` | `review-service`, `oauth-mcp` |
-| Komplettes JSON lesen/speichern | `get_content_json`/`save-json` | JSON-Editor | `get_content_json`, `save_content_json` | lesen `influence.read`; schreiben `influence.content.write` | `review-api-routes`, `oauth-mcp` |
+| Komplettes JSON lesen/speichern | `get_content_json`/`save-json` | JSON-Editor | `get_content_json`, `save_content_json` (kanonisches Schema, `expectedRevision`) | lesen `influence.read`; schreiben `influence.content.write` | `review-api-routes`, `oauth-mcp`, `mcp-tool-coverage` |
 | Statusübergänge | `transition_post_status` | Workflow/Freigabe | `transition_post_status` (nur Arbeit/Prüfung/verworfen) | `influence.content.write` | `storage-revision-blog` |
 | Export/Vorschau | `export_post` | Export-Button | `export_post`, `preview_publication` | `influence.read` | `review-service` |
 
