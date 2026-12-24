@@ -54,11 +54,11 @@
                 <div class="d-flex justify-content-end gap-1 flex-wrap">
                   <button class="btn btn-sm btn-outline-secondary" type="button" @click="previewJob = job">Vorschau</button>
                   <button class="btn btn-sm btn-outline-primary" type="button" @click="openReschedule(job.id, job.scheduledAt)">Umplanen</button>
-                  <button v-if="job.status === 'failed'" class="btn btn-sm btn-outline-warning" type="button" @click="retryJob(job.id)">Erneut versuchen</button>
+                  <button v-if="job.status === 'failed' || job.status === 'build_failed'" class="btn btn-sm btn-outline-warning" type="button" @click="retryJob(job.id)">Erneut versuchen</button>
                   <button class="btn btn-sm btn-outline-secondary" type="button" :disabled="!canDuplicate(job.status)" @click="duplicatePublicationJob(job.id)">Duplizieren</button>
                   <button class="btn btn-sm btn-outline-danger" type="button" :disabled="!canRemove(job.status)" @click="removeJob(job.id)">Entfernen</button>
                 </div>
-                <div v-if="job.status === 'failed'" class="queue-error text-danger small mt-2">
+                <div v-if="job.status === 'failed' || job.status === 'build_failed'" class="queue-error text-danger small mt-2">
                   <strong>Fehler:</strong> {{ job.lastError || "Unbekannter Veröffentlichungsfehler." }}
                   <span class="text-secondary"> (Versuch {{ job.attemptCount }})</span>
                 </div>
@@ -142,9 +142,9 @@ onMounted(() => { void loadPublicationQueue() })
 function formatDateTime(value: string) {
   return new Intl.DateTimeFormat("de-DE", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value))
 }
-function statusLabel(status: string) { return ({ approved: "Freigegeben", scheduled: "Geplant", failed: "Fehlgeschlagen", draft: "Entwurf", processing: "In Arbeit" }[status] ?? status) }
-function canRemove(status: string) { return !["processing", "published"].includes(status) }
-function canDuplicate(status: string) { return !["processing", "published"].includes(status) }
+function statusLabel(status: string) { return ({ approved: "Freigegeben", scheduled: "Geplant", failed: "Fehlgeschlagen", draft: "Entwurf", processing: "In Arbeit", pushing: "Wird gepusht", build_pending: "Build ausstehend", build_failed: "Build fehlgeschlagen", published: "Veröffentlicht" }[status] ?? status) }
+function canRemove(status: string) { return !["processing", "pushing", "build_pending", "published"].includes(status) }
+function canDuplicate(status: string) { return !["processing", "pushing", "build_pending", "published"].includes(status) }
 async function retryJob(jobId: string) {
   await retryPublicationJob(jobId)
   if (!reviewStore.error) previewJob.value = null

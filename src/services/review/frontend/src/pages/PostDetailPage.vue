@@ -104,6 +104,10 @@
                     <small class="text-secondary">{{
                       publicationDate(channel.scheduledAt, channel.timezone)
                     }}</small>
+                    <div v-if="channel.deployment?.detail || channel.lastError" class="small text-danger">
+                      {{ channel.deployment?.detail || channel.lastError }}
+                    </div>
+                    <a v-if="channel.permalink" class="small" :href="channel.permalink" target="_blank" rel="noreferrer">{{ channel.permalink }}</a>
                   </div>
                   <div class="d-flex align-items-center gap-2">
                     <span class="badge text-bg-light">{{
@@ -512,6 +516,108 @@
                   {{ form.reelScript.length }}
                 </div>
               </div>
+              <div class="col-12 form-section-heading">Blog (statische Website)</div>
+              <div class="col-md-6 form-check">
+                <input id="blog-channel-enabled" v-model="form.channelsBlog" class="form-check-input" type="checkbox" />
+                <label class="form-check-label" for="blog-channel-enabled">Blog-Kanal aktivieren</label>
+              </div>
+              <div class="col-md-6 form-check">
+                <input id="social-channel-enabled" v-model="form.channelsSocial" class="form-check-input" type="checkbox" />
+                <label class="form-check-label" for="social-channel-enabled">Social-Kanäle aktivieren</label>
+              </div>
+              <template v-if="form.channelsBlog || post.content.blog">
+                <div class="col-md-6">
+                  <label class="form-label">Blog-Titel</label>
+                  <input v-model="form.blogTitle" class="form-control" />
+                </div>
+                <div class="col-md-6">
+                  <label class="form-label">Slug</label>
+                  <input v-model="form.blogSlug" class="form-control" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" />
+                </div>
+                <div class="col-md-4">
+                  <label class="form-label">Autor</label>
+                  <input v-model="form.blogAuthor" class="form-control" />
+                </div>
+                <div class="col-md-4">
+                  <label class="form-label">Sprache</label>
+                  <input v-model="form.blogLanguage" class="form-control" />
+                </div>
+                <div class="col-md-4">
+                  <label class="form-label">Veröffentlichungsdatum</label>
+                  <input v-model="form.blogPublicationDate" class="form-control" type="date" />
+                </div>
+                <div class="col-md-6">
+                  <label class="form-label">Kategorien (kommagetrennt)</label>
+                  <input v-model="form.blogCategories" class="form-control" />
+                </div>
+                <div class="col-md-6">
+                  <label class="form-label">Tags (kommagetrennt)</label>
+                  <input v-model="form.blogTags" class="form-control" />
+                </div>
+                <div class="col-12">
+                  <label class="form-label">Auszug / Excerpt</label>
+                  <textarea v-auto-resize v-model="form.blogExcerpt" class="form-control" rows="2" />
+                </div>
+                <div class="col-12">
+                  <label class="form-label">Markdown-Artikeltext</label>
+                  <textarea v-model="form.blogBody" class="form-control font-monospace" rows="10" />
+                  <div class="form-text text-end">{{ form.blogBody.length }} Zeichen</div>
+                </div>
+                <div class="col-md-6">
+                  <label class="form-label">SEO-Titel</label>
+                  <input v-model="form.blogSeoTitle" class="form-control" />
+                </div>
+                <div class="col-md-6">
+                  <label class="form-label">SEO-Beschreibung</label>
+                  <input v-model="form.blogSeoDescription" class="form-control" />
+                </div>
+                <div class="col-12">
+                  <div class="d-flex justify-content-between align-items-center mb-2">
+                    <label class="form-label mb-0">Blog-Medien</label>
+                    <button class="btn btn-sm btn-outline-primary" type="button" @click="addBlogMedia">Medium hinzufügen</button>
+                  </div>
+                  <div v-for="(media, index) in blogMedia" :key="`${media.path}-${index}`" class="row g-2 mb-2 align-items-end">
+                    <div class="col-md-4">
+                      <label class="form-label small">Pfad (assets/…)</label>
+                      <select v-model="media.path" class="form-select form-select-sm">
+                        <option value="">Bitte wählen</option>
+                        <option v-for="asset in post.assets" :key="asset.href" :value="mediaPathFromHref(asset.href)">{{ mediaPathFromHref(asset.href) }}</option>
+                        <option v-if="media.path && !post.assets.some((asset) => mediaPathFromHref(asset.href) === media.path)" :value="media.path">{{ media.path }}</option>
+                      </select>
+                    </div>
+                    <div class="col-md-3">
+                      <label class="form-label small">Alt-Text</label>
+                      <input v-model="media.alt_text" class="form-control form-control-sm" />
+                    </div>
+                    <div class="col-md-2">
+                      <label class="form-label small">Credit</label>
+                      <input v-model="media.credit" class="form-control form-control-sm" />
+                    </div>
+                    <div class="col-md-2">
+                      <label class="form-label small">Rolle</label>
+                      <select v-model="media.role" class="form-select form-select-sm">
+                        <option value="lead">Lead</option>
+                        <option value="inline">Inline</option>
+                        <option value="gallery">Galerie</option>
+                      </select>
+                    </div>
+                    <div class="col-md-1">
+                      <button class="btn btn-sm btn-outline-danger" type="button" @click="blogMedia.splice(index, 1)">×</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="col-12">
+                  <div class="d-flex justify-content-between align-items-center mb-2">
+                    <label class="form-label mb-0">Quellen</label>
+                    <button class="btn btn-sm btn-outline-primary" type="button" @click="addBlogSource">Quelle hinzufügen</button>
+                  </div>
+                  <div v-for="(source, index) in blogSources" :key="index" class="row g-2 mb-2">
+                    <div class="col-md-4"><input v-model="source.title" class="form-control form-control-sm" placeholder="Titel" aria-label="Quelltitel" /></div>
+                    <div class="col-md-6"><input v-model="source.url" class="form-control form-control-sm" placeholder="https://…" aria-label="Quell-URL" /></div>
+                    <div class="col-md-2"><button class="btn btn-sm btn-outline-danger" type="button" @click="blogSources.splice(index, 1)">Löschen</button></div>
+                  </div>
+                </div>
+              </template>
               <div class="col-12">
                 <button
                   class="btn btn-primary"
@@ -718,8 +824,24 @@ const form = reactive({
   blueskyText: "",
   reelHook: "",
   reelScript: "",
-  title: ""
+  title: "",
+  channelsSocial: true,
+  channelsBlog: false,
+  blogTitle: "",
+  blogSlug: "",
+  blogExcerpt: "",
+  blogBody: "",
+  blogAuthor: "",
+  blogPublicationDate: "",
+  blogLastModifiedDate: "",
+  blogCategories: "",
+  blogTags: "",
+  blogLanguage: "de",
+  blogSeoTitle: "",
+  blogSeoDescription: ""
 })
+const blogMedia = ref<Array<{ path: string; alt_text: string; credit?: string; caption?: string; role?: "lead" | "inline" | "gallery" }>>([])
+const blogSources = ref<Array<{ title: string; url: string; note?: string }>>([])
 const storySlides = ref<Array<{ id: number; text: string }>>([])
 const draggedSlideIndex = ref<number | null>(null)
 const instagramSlides = ref<Array<{ id: number; text: string; type: string }>>(
@@ -800,6 +922,23 @@ watch(post, (value) => {
           ...slide
         }))
       : [{ id: 1, text: "", type: "content" }]
+  const blog = value.content.blog
+  form.channelsSocial = value.content.channels?.social ?? true
+  form.channelsBlog = value.content.channels?.blog ?? Boolean(blog)
+  form.blogTitle = blog?.title ?? value.content.title
+  form.blogSlug = blog?.slug ?? ""
+  form.blogExcerpt = blog?.excerpt ?? ""
+  form.blogBody = blog?.body ?? ""
+  form.blogAuthor = blog?.author ?? ""
+  form.blogPublicationDate = blog?.publication_date ?? ""
+  form.blogLastModifiedDate = blog?.last_modified_date ?? ""
+  form.blogCategories = (blog?.categories ?? []).join(", ")
+  form.blogTags = (blog?.tags ?? []).join(", ")
+  form.blogLanguage = blog?.language ?? "de"
+  form.blogSeoTitle = blog?.seo?.meta_title ?? ""
+  form.blogSeoDescription = blog?.seo?.meta_description ?? ""
+  blogMedia.value = (blog?.media ?? []).map((media) => ({ ...media }))
+  blogSources.value = (blog?.sources ?? []).map((source) => ({ ...source }))
 })
 
 async function refreshPost() {
@@ -830,12 +969,17 @@ async function handleAction(payload: { action: string; force: boolean }) {
     await triggerPostAction(postId.value, "approve", undefined, { force })
     if (reviewStore.error) return
 
-    if (!post.value?.workflow.imagesGenerated) {
-      await triggerPostAction(postId.value, "images")
+    const socialEnabled = post.value?.content.channels?.social !== false
+    if (socialEnabled) {
+      if (!post.value?.workflow.imagesGenerated) {
+        await triggerPostAction(postId.value, "images")
+        if (reviewStore.error) return
+      }
+      await triggerPostAction(postId.value, "render", undefined, { force: true })
       if (reviewStore.error) return
+    } else {
+      await refreshPost()
     }
-    await triggerPostAction(postId.value, "render", undefined, { force: true })
-    if (reviewStore.error) return
     return
   }
 
@@ -886,7 +1030,37 @@ async function savePost(runQa = true) {
     reelHook: form.reelHook,
     reelScript: form.reelScript,
     storySlides: storySlides.value.map((slide) => slide.text),
-    title: form.title
+    title: form.title,
+    channels: {
+      social: form.channelsSocial,
+      blog: form.channelsBlog
+    },
+    ...(form.channelsBlog || post.value?.content.blog
+      ? {
+          blog: {
+            title: form.blogTitle,
+            slug: form.blogSlug,
+            excerpt: form.blogExcerpt,
+            body: form.blogBody,
+            author: form.blogAuthor,
+            ...(form.blogPublicationDate ? { publication_date: form.blogPublicationDate } : {}),
+            ...(form.blogLastModifiedDate ? { last_modified_date: form.blogLastModifiedDate } : {}),
+            categories: parseCommaList(form.blogCategories),
+            tags: parseCommaList(form.blogTags),
+            language: form.blogLanguage,
+            media: blogMedia.value.filter((media) => media.path.trim().length > 0),
+            sources: blogSources.value.filter((source) => source.url.trim().length > 0),
+            ...(form.blogSeoTitle || form.blogSeoDescription
+              ? {
+                  seo: {
+                    ...(form.blogSeoTitle ? { meta_title: form.blogSeoTitle } : {}),
+                    ...(form.blogSeoDescription ? { meta_description: form.blogSeoDescription } : {})
+                  }
+                }
+              : {})
+          }
+        }
+      : {})
   })
 
   if (!reviewStore.error) {
@@ -988,6 +1162,25 @@ async function cancelChannel(platform: string, format: string) {
   await cancelScheduledPublication(postId.value, platform, format)
 }
 
+function parseCommaList(value: string): string[] {
+  return value.split(",").map((item) => item.trim()).filter((item) => item.length > 0)
+}
+
+function mediaPathFromHref(href: string): string {
+  const path = href.split("?")[0] ?? ""
+  const marker = `/assets/`
+  const index = path.indexOf(marker)
+  return index >= 0 ? `assets/${path.slice(index + marker.length)}` : path.split("/").slice(-2).join("/")
+}
+
+function addBlogMedia() {
+  blogMedia.value.push({ path: "", alt_text: "", credit: "", role: "inline" })
+}
+
+function addBlogSource() {
+  blogSources.value.push({ title: "", url: "" })
+}
+
 function publicationLabel(platform: string, format = ""): string {
   if (platform === "instagram") {
     return `Instagram (${format === "story" ? "Story" : "Post"})`
@@ -998,7 +1191,8 @@ function publicationLabel(platform: string, format = ""): string {
       threads: "Threads",
       bluesky: "Bluesky",
       linkedin: "LinkedIn",
-      facebook: "Facebook (Page)"
+      facebook: "Facebook (Page)",
+      blog: "Blog"
     }[platform] ?? platform
   )
 }
@@ -1018,6 +1212,9 @@ function publicationStatusLabel(status: string): string {
       approved: "bereit",
       scheduled: "geplant",
       processing: "läuft",
+      pushing: "wird gepusht",
+      build_pending: "Build ausstehend",
+      build_failed: "Build fehlgeschlagen",
       published: "veröffentlicht",
       failed: "Fehler"
     }[status] ?? status

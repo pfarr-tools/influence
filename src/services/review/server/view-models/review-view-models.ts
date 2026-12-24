@@ -15,6 +15,7 @@ import type {
   WeekOverviewResponse
 } from "../contracts/review-contracts.js"
 import { getPublicationStatus } from "../../review-service.js"
+import { buildSignedAssetHref } from "../security/http-security.js"
 
 const reviewActionOrder: ReviewActionApi[] = [
   "edit",
@@ -163,7 +164,26 @@ export function buildPostDetailResponse(
       storySlides: detail.content.platforms.story.slides.map(
         (slide) => slide.text
       ),
-      title: detail.content.editorial_core.title
+      title: detail.content.editorial_core.title,
+      blog: detail.content.blog
+        ? {
+            title: detail.content.blog.title,
+            slug: detail.content.blog.slug,
+            excerpt: detail.content.blog.excerpt,
+            body: detail.content.blog.body,
+            author: detail.content.blog.author,
+            publication_date: detail.content.blog.publication_date ?? null,
+            last_modified_date: detail.content.blog.last_modified_date ?? null,
+            categories: detail.content.blog.categories,
+            tags: detail.content.blog.tags,
+            language: detail.content.blog.language ?? null,
+            media: detail.content.blog.media,
+            sources: detail.content.blog.sources,
+            ...(detail.content.blog.seo ? { seo: detail.content.blog.seo } : {}),
+            ...(detail.content.blog.site_metadata ? { site_metadata: detail.content.blog.site_metadata } : {})
+          }
+        : null,
+      channels: detail.content.channels ?? null
     },
     exportDownloadHref: `/api/posts/${encodeURIComponent(detail.post.id)}/export`,
     facebookImageHref: facebookImagePath
@@ -193,7 +213,12 @@ export function buildPostDetailResponse(
       scheduledAt: job.scheduledAt,
       timezone: job.timezone,
       status: job.status,
-      remoteUrl: job.remoteUrl
+      remoteUrl: job.remoteUrl,
+      phase: job.phase ?? null,
+      commitSha: job.commitSha ?? null,
+      permalink: job.permalink ?? null,
+      lastError: job.lastError,
+      deployment: job.deployment ?? null
     })),
     previousPostHref: navigation.previousPostId
       ? `/posts/${encodeURIComponent(navigation.previousPostId)}`
@@ -250,7 +275,7 @@ function buildCacheBustedFileHref(
   relativePath: string,
   cacheVersion: number
 ): string {
-  return `/files/${relativePath}?v=${encodeURIComponent(String(cacheVersion))}`
+  return buildSignedAssetHref(`/files/${relativePath}?v=${encodeURIComponent(String(cacheVersion))}`, process.env.ASSET_URL_SECRET)
 }
 
 function buildPublicPostUrl(

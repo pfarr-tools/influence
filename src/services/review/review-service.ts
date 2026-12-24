@@ -26,13 +26,15 @@ import type { PublicationJob } from "../publishing/types.js"
 import {
   approvePublication,
   getContentOutputPaths,
+  invalidatePublicationForChangedContent,
   isPublicationApproved,
   pathExists,
   readContentPackage,
   readJsonFile,
-  revokePublicationApproval,
   writeJsonFile
 } from "../content/content-storage.js"
+import { computeContentFingerprint } from "../content/revision.js"
+import { contentPackageSchema } from "../content/content-schema.js"
 import { burnImageCredits } from "../image/image-credits.js"
 
 type PersistedQaSummary = {
@@ -161,6 +163,23 @@ export interface UpdateReviewPostInput {
   reelScript: string
   storySlides: string[]
   title: string
+  blog?: {
+    title?: string
+    slug?: string
+    excerpt?: string
+    body?: string
+    author?: string
+    publication_date?: string
+    last_modified_date?: string
+    categories?: string[]
+    tags?: string[]
+    language?: string
+    media?: Array<{ path: string; alt_text: string; credit?: string; caption?: string; role?: "lead" | "inline" | "gallery" }>
+    sources?: Array<{ title: string; url: string; note?: string }>
+    seo?: { meta_title?: string; meta_description?: string; canonical_url?: string; no_index?: boolean; og_image?: string }
+    site_metadata?: Record<string, string | number | boolean | string[]>
+  }
+  channels?: { social?: boolean; blog?: boolean }
 }
 
 export interface RescheduleReviewPostInput {
@@ -238,8 +257,10 @@ export async function loadReviewPost(
   const imageSummary = await readOptionalJson<PersistedImageSummary>(imagePath)
   const reelRenderSummary =
     await readOptionalJson<PersistedReelRenderSummary>(reelRenderPath)
+  const fingerprint = await computeContentFingerprint(content, contentPaths.baseDir)
   const publicationApproved = await isPublicationApproved(
-    contentPaths.publicationApprovalPath
+    contentPaths.publicationApprovalPath,
+    fingerprint
   )
   const publicationJobs = await new PublicationJobStore(outputRoot).listForPost(
     postId,
@@ -343,6 +364,7 @@ export async function storeReviewAsset(
       assets
     }
   })
+  await invalidatePublicationForChangedContent(outputRoot, post, "Asset wurde hochgeladen oder ersetzt.")
 
   return assetAbsolutePath
 }
@@ -416,8 +438,40 @@ export async function updateReviewPost(
     }
   }
 
+  if (input.blog !== undefined) {
+    const existingBlog = updatedContent.blog ?? {
+      title: input.title,
+      slug: "",
+      excerpt: "",
+      body: "",
+      author: "",
+      categories: [],
+      tags: [],
+      media: [],
+      sources: []
+    }
+    updatedContent.blog = contentPackageSchema.shape.blog!.parse({
+      ...existingBlog,
+      ...input.blog,
+      categories: input.blog.categories ?? existingBlog.categories,
+      tags: input.blog.tags ?? existingBlog.tags,
+      media: input.blog.media ?? existingBlog.media,
+      sources: input.blog.sources ?? existingBlog.sources
+    })
+    if (input.channels?.blog === undefined) {
+      updatedContent.channels = { ...(updatedContent.channels ?? {}), blog: true }
+    }
+  }
+  if (input.channels !== undefined) {
+    updatedContent.channels = {
+      ...(updatedContent.channels ?? {}),
+      ...(input.channels.social !== undefined ? { social: input.channels.social } : {}),
+      ...(input.channels.blog !== undefined ? { blog: input.channels.blog } : {})
+    }
+  }
+
   await writeJsonFile(contentPaths.contentPath, updatedContent)
-  await revokePublicationApproval(contentPaths.publicationApprovalPath)
+  await invalidatePublicationForChangedContent(outputRoot, post, "Inhalt wurde bearbeitet.")
 
   return updatedContent
 }
@@ -431,7 +485,7 @@ export async function approveReviewPost(
   const post = getPostById(calendar, postId)
   const contentPaths = getContentOutputPaths(outputRoot, post)
   const content = await readContentPackage(contentPaths.contentPath)
-  const qaSummary = await readOptionalJson<PersistedQaSummary>(
+  const qaSummary = await readOptionalJson<PersistedQaSummary & { content_revision?: string; files_digest?: string }>(
     join(contentPaths.baseDir, "qa-results.json")
   )
 
@@ -444,6 +498,17 @@ export async function approveReviewPost(
   if (!qaSummary.ready_for_approval && !options.force) {
     throw new CalendarValidationError(
       `Post "${postId}" cannot be approved because QA is missing or still blocked.`
+    )
+  }
+
+  const fingerprint = await computeContentFingerprint(content, contentPaths.baseDir)
+  if (
+    !options.force &&
+    ((qaSummary.content_revision && qaSummary.content_revision !== fingerprint.contentRevision) ||
+      (qaSummary.files_digest && qaSummary.files_digest !== fingerprint.filesDigest))
+  ) {
+    throw new CalendarValidationError(
+      `Post "${postId}" changed after the last QA run. Re-run QA before approval.`
     )
   }
 
@@ -477,7 +542,18 @@ export async function approveReviewPostForPublication(
       "Die Veröffentlichung kann erst freigegeben werden, wenn der Inhalt freigegeben ist."
     )
   }
-  await approvePublication(contentPaths.publicationApprovalPath)
+  const configuredPlatforms = runtimeConfig
+    ? resolvePublicationPlatforms(runtimeConfig.publicationPlatforms)
+    : []
+  const platforms = configuredPlatforms.filter((platform) =>
+    (platform !== "blog" || Boolean(content.blog)) &&
+    !(content.channels?.social === false && platform !== "blog")
+  )
+  await approvePublication(contentPaths.publicationApprovalPath, {
+    content,
+    baseDir: contentPaths.baseDir,
+    ...(platforms.length > 0 ? { destinations: platforms } : {})
+  })
   if (!runtimeConfig) return
 
   const publishingService = new PublishingService(
@@ -485,9 +561,7 @@ export async function approveReviewPostForPublication(
     createConfiguredAdapters()
   )
 
-  for (const platform of resolvePublicationPlatforms(
-    runtimeConfig.publicationPlatforms
-  )) {
+  for (const platform of platforms) {
     await publishingService.schedulePost(
       calendar,
       postId,
@@ -495,11 +569,12 @@ export async function approveReviewPostForPublication(
       resolvePublicationScheduledAt(
         post.datum,
         post.veroeffentlichungszeit,
-        runtimeConfig
+        runtimeConfig,
+        platform
       ),
       "default",
       runtimeConfig.publicationTimezone,
-      { force: options.force }
+      { force: options.force, allowUpdate: true }
     )
   }
 }
@@ -760,14 +835,15 @@ export function getPublicationStatus(
   return "Publizierbar"
 }
 
-function resolvePublicationPlatforms(value: string): PublicationPlatform[] {
+export function resolvePublicationPlatforms(value: string): PublicationPlatform[] {
   const supported = new Set<PublicationPlatform>([
     "facebook",
     "instagram",
     "mastodon",
     "threads",
     "bluesky",
-    "linkedin"
+    "linkedin",
+    "blog"
   ])
   const parsed = value
     .split(",")
@@ -781,14 +857,16 @@ function resolvePublicationPlatforms(value: string): PublicationPlatform[] {
     : ["facebook", "instagram", "mastodon"]
 }
 
-function resolvePublicationScheduledAt(
+export function resolvePublicationScheduledAt(
   date: string,
   publicationTime: string | undefined,
-  runtimeConfig: RuntimeConfig
+  runtimeConfig: RuntimeConfig,
+  platform: PublicationPlatform = "mastodon"
 ): string {
+  const platformDefault = process.env[`PUBLICATION_DEFAULT_TIME_${platform.toUpperCase()}`]?.trim()
   return buildZonedIsoTimestamp(
     date,
-    publicationTime || runtimeConfig.publicationDefaultTime,
+    publicationTime || platformDefault || runtimeConfig.publicationDefaultTime,
     runtimeConfig.publicationTimezone
   )
 }

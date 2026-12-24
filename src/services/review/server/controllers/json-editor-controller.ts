@@ -4,7 +4,7 @@ import { getPostById } from "../../../calendar/calendar-service.js"
 import { calendarSchema } from "../../../calendar/calendar-schema.js"
 import { CalendarValidationError } from "../../../calendar/errors.js"
 import { contentPackageSchema } from "../../../content/content-schema.js"
-import { getContentOutputPaths, readJsonFile, writeJsonFile } from "../../../content/content-storage.js"
+import { getContentOutputPaths, invalidatePublicationForChangedContent, readJsonFile, writeJsonFile } from "../../../content/content-storage.js"
 import { parseJsonBody } from "../request/parse-json-body.js"
 import { jsonDocumentSaveRequestSchema } from "../contracts/review-contracts.js"
 import type { ReviewServerDependencies } from "../routes/review-routes.js"
@@ -23,8 +23,16 @@ export async function savePostJson(
   const body = jsonDocumentSaveRequestSchema.parse(await parseJsonBody(request))
   const post = getPostById(dependencies.calendar, postId)
   const path = getContentOutputPaths(dependencies.runtimeConfig.outputDir, post).contentPath
+  const previous = await readJsonFile<unknown>(path)
   const document = validateDocument(contentPackageSchema, body.document, "content.json")
   await writeJsonFile(path, document)
+  if (JSON.stringify(previous) !== JSON.stringify(document)) {
+    await invalidatePublicationForChangedContent(
+      dependencies.runtimeConfig.outputDir,
+      post,
+      "content.json wurde bearbeitet."
+    )
+  }
   return { document, filename: "content.json", notice: "content.json wurde gespeichert." }
 }
 

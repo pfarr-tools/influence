@@ -347,9 +347,9 @@ export async function createReviewPostIdea(
       timeZone: "UTC"
     }).format(new Date(`${input.date}T00:00:00Z`)),
     rubrik: input.rubric,
-    saeule: "",
-    ziel: "",
-    vorproduktion: "",
+    saeule: "Redaktion",
+    ziel: input.title,
+    vorproduktion: "redaktionell",
     plattformen_und_formate: {
       facebook: ["feed"],
       instagram: ["feed"],
@@ -359,7 +359,7 @@ export async function createReviewPostIdea(
     ki_hilfe: ["Keine"],
     status: "Idee",
     thema: input.title,
-    konkrete_idee: "",
+    konkrete_idee: input.title,
     veroeffentlichungszeit: "",
     redaktionsfelder: {
       arbeitstitel: input.title,

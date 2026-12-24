@@ -169,6 +169,35 @@ const postDetailResponseSchema = z.object({
     mainMessage: z.string(),
     mastodonText: z.string(),
     blueskyText: z.string().optional().default(""),
+    blog: z.object({
+      title: z.string(),
+      slug: z.string(),
+      excerpt: z.string(),
+      body: z.string(),
+      author: z.string(),
+      publication_date: z.string().nullable().optional(),
+      last_modified_date: z.string().nullable().optional(),
+      categories: z.array(z.string()),
+      tags: z.array(z.string()),
+      language: z.string().nullable().optional(),
+      media: z.array(z.object({
+        path: z.string(),
+        alt_text: z.string(),
+        credit: z.string().optional(),
+        caption: z.string().optional(),
+        role: z.enum(["lead", "inline", "gallery"]).optional()
+      })),
+      sources: z.array(z.object({ title: z.string(), url: z.string(), note: z.string().optional() })),
+      seo: z.object({
+        meta_title: z.string().optional(),
+        meta_description: z.string().optional(),
+        canonical_url: z.string().optional(),
+        no_index: z.boolean().optional(),
+        og_image: z.string().optional()
+      }).optional(),
+      site_metadata: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])).optional()
+    }).nullable().optional(),
+    channels: z.object({ social: z.boolean().optional(), blog: z.boolean().optional() }).nullable().optional(),
     platforms: z
       .object({
         bluesky: z.object({ text: z.string() })
@@ -201,7 +230,19 @@ const postDetailResponseSchema = z.object({
       scheduledAt: z.string().nullable(),
       timezone: z.string(),
       status: z.string(),
-      remoteUrl: z.string().nullable()
+      remoteUrl: z.string().nullable(),
+      phase: z.string().nullable().optional(),
+      commitSha: z.string().nullable().optional(),
+      permalink: z.string().nullable().optional(),
+      lastError: z.string().nullable().optional(),
+      deployment: z.object({
+        status: z.string(),
+        checkedAt: z.string(),
+        detail: z.string().optional(),
+        buildStatus: z.string().optional(),
+        liveUrl: z.string().optional(),
+        timedOut: z.boolean().optional()
+      }).nullable().optional()
     })
   ),
   previousPostHref: z.string().nullable(),
@@ -282,7 +323,36 @@ export const postEditRequestSchema = z.object({
   reelHook: z.string(),
   reelScript: z.string(),
   storySlides: z.array(z.string()),
-  title: z.string()
+  title: z.string(),
+  blog: z.object({
+    title: z.string().optional(),
+    slug: z.string().optional(),
+    excerpt: z.string().optional(),
+    body: z.string().optional(),
+    author: z.string().optional(),
+    publication_date: z.string().optional(),
+    last_modified_date: z.string().optional(),
+    categories: z.array(z.string()).optional(),
+    tags: z.array(z.string()).optional(),
+    language: z.string().optional(),
+    media: z.array(z.object({
+      path: z.string(),
+      alt_text: z.string(),
+      credit: z.string().optional(),
+      caption: z.string().optional(),
+      role: z.enum(["lead", "inline", "gallery"]).optional()
+    })).optional(),
+    sources: z.array(z.object({ title: z.string(), url: z.string(), note: z.string().optional() })).optional(),
+    seo: z.object({
+      meta_title: z.string().optional(),
+      meta_description: z.string().optional(),
+      canonical_url: z.string().optional(),
+      no_index: z.boolean().optional(),
+      og_image: z.string().optional()
+    }).optional(),
+    site_metadata: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])).optional()
+  }).optional(),
+  channels: z.object({ social: z.boolean().optional(), blog: z.boolean().optional() }).optional()
 })
 
 export const postIdeaRequestSchema = z.object({
@@ -358,7 +428,8 @@ export const publicationPlatformSchemaPublic = z.enum([
   "threads",
   "bluesky",
   "linkedin",
-  "facebook"
+  "facebook",
+  "blog"
 ])
 export const workflowSchemaPublic = workflowSchema
 export const weekOverviewResponseSchemaPublic = weekOverviewResponseSchema

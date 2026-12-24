@@ -67,6 +67,18 @@ import { facebookOAuthCallbackPath, type FacebookOAuthService } from "../../../p
 import { instagramOAuthCallbackPath, type InstagramOAuthService } from "../../../publishing/instagram-oauth.js"
 import { syncContentRepository } from "../../../content/content-repository.js"
 import { buildPublishedFeed } from "../../../publishing/published-feed.js"
+import { handleOAuthHttpRequest } from "../../../oauth/oauth-http.js"
+import type { McpHttpService } from "../../../mcp/mcp-http.js"
+import type { OAuthService } from "../../../oauth/oauth-service.js"
+import { withFileLock } from "../../../storage/file-lock.js"
+import { join } from "node:path"
+import {
+  checkRateLimit,
+  hasValidBasicAuth,
+  isBasicAuthConfigured,
+  validateAssetRelativePath,
+  verifyAssetSignature
+} from "../security/http-security.js"
 
 export interface ReviewServerDependencies extends ContentGeneratorDependencies {
   calendar: Calendar
@@ -78,6 +90,8 @@ export interface ReviewServerDependencies extends ContentGeneratorDependencies {
   threadsOAuth?: ThreadsOAuthService
   facebookOAuth?: FacebookOAuthService
   instagramOAuth?: InstagramOAuthService
+  mcpService?: McpHttpService
+  oauthService?: OAuthService
 }
 
 const frontendRoot = resolve(
@@ -94,30 +108,128 @@ export async function handleReviewRequest(
   response: ServerResponse,
   dependencies: ReviewServerDependencies
 ): Promise<void> {
-  try {
-    // Cron jobs and the CLI can add posts while this server stays running.
-    // Refresh the calendar snapshot per request so the review UI sees them
-    // without requiring a service restart.
-    const requestDependencies: ReviewServerDependencies = {
-      ...dependencies,
-      calendar: await loadCalendarFromFile(dependencies.runtimeConfig.calendarPath)
+  const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1")
+  const method = request.method ?? "GET"
+  const pathname = requestUrl.pathname
+
+  // OAuth discovery/consent/token and MCP endpoints must not sit behind the
+  // review UI Basic Auth proxy. They have their own OAuth Bearer enforcement.
+  if (dependencies.oauthService) {
+    try {
+      if (await handleOAuthHttpRequest(request, response, dependencies.oauthService)) return
+    } catch (error) {
+      const status = typeof (error as { status?: number })?.status === "number" ? (error as { status: number }).status : 500
+      const message = error instanceof Error ? error.message : "OAuth error."
+      response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" })
+      response.end(JSON.stringify({ error: "server_error", error_description: message }))
+      return
     }
-    await routeReviewRequest(request, response, requestDependencies)
+  }
+  if (dependencies.mcpService && pathname === "/mcp") {
+    try {
+      await dependencies.mcpService.handle(request, response)
+    } catch (error) {
+      if (!response.headersSent) {
+        const message = error instanceof Error ? error.message : "MCP error."
+        response.writeHead(500, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" })
+        response.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32603, message } }))
+      }
+    }
+    return
+  }
+
+  const runtimeConfig = dependencies.runtimeConfig
+  const isPublicCallback = method === "GET" && pathname.startsWith("/publish/")
+  const isFileRoute = (method === "GET" || method === "HEAD") && pathname.startsWith("/files/")
+  const basicAuthConfigured = isBasicAuthConfigured(runtimeConfig)
+  const basicAuthValid = hasValidBasicAuth(request, runtimeConfig)
+
+  const rate = checkRateLimit(request, runtimeConfig)
+  if (!rate.allowed) {
+    response.writeHead(429, {
+      "content-type": "application/json; charset=utf-8",
+      "retry-after": String(rate.retryAfterSeconds ?? 1),
+      "cache-control": "no-store"
+    })
+    response.end(JSON.stringify({ error: "Zu viele Anfragen. Bitte später erneut versuchen." }))
+    return
+  }
+
+  if (basicAuthConfigured && !isPublicCallback) {
+    if (isFileRoute) {
+      const relativePath = validateAssetRelativePath(pathname.slice("/files/".length))
+      const signature = requestUrl.searchParams.get("sig")
+      const signed = Boolean(runtimeConfig.assetUrlSecret) && verifyAssetSignature(
+        pathname.slice("/files/".length).replace(/^\/+/, ""),
+        signature,
+        runtimeConfig.assetUrlSecret
+      )
+      if (!basicAuthValid && !signed && !relativePath) {
+        sendBasicAuthChallenge(response)
+        return
+      }
+      if (!basicAuthValid && !signed) {
+        // Without a configured asset secret, a valid path still requires Basic Auth.
+        sendBasicAuthChallenge(response)
+        return
+      }
+    } else if (!basicAuthValid) {
+      sendBasicAuthChallenge(response)
+      return
+    }
+  }
+
+  const mutating = !["GET", "HEAD", "OPTIONS"].includes(method)
+  let shouldSyncContent = false
+  try {
+    const execute = async () => {
+      // Cron jobs and the CLI can add posts while this server stays running.
+      // Refresh the calendar snapshot per request so the review UI sees them
+      // without requiring a service restart.
+      const requestDependencies: ReviewServerDependencies = {
+        ...dependencies,
+        calendar: await loadCalendarFromFile(dependencies.runtimeConfig.calendarPath)
+      }
+      await routeReviewRequest(request, response, requestDependencies)
+    }
+    if (mutating) {
+      await withFileLock(join(runtimeConfig.outputDir, ".review-write"), execute)
+      shouldSyncContent = true
+    } else {
+      await execute()
+    }
   } catch (error) {
+    const explicitStatus =
+      typeof (error as { statusCode?: number })?.statusCode === "number"
+        ? (error as { statusCode: number }).statusCode
+        : undefined
     const statusCode =
-      error instanceof CalendarValidationError || isValidationError(error)
+      explicitStatus ??
+      (error instanceof CalendarValidationError || isValidationError(error) ||
+      (error as { name?: string })?.name === "DomainError"
         ? 400
-        : 500
+        : 500)
     const message =
       error instanceof Error ? error.message : "Unbekannter Fehler."
 
-    respondJson(response, statusCode, { error: message })
+    if (!response.headersSent) respondJson(response, statusCode, { error: message })
   } finally {
-    await syncContentRepository(
-      `Update content: ${request.method ?? "REQUEST"} ${new URL(request.url ?? "/", "http://127.0.0.1").pathname}`,
-      dependencies.runtimeConfig
-    )
+    if (shouldSyncContent && mutating) {
+      await syncContentRepository(
+        `Update content: ${method} ${pathname}`,
+        dependencies.runtimeConfig
+      )
+    }
   }
+}
+
+function sendBasicAuthChallenge(response: ServerResponse): void {
+  response.writeHead(401, {
+    "content-type": "application/json; charset=utf-8",
+    "www-authenticate": 'Basic realm="Influence Review", charset="UTF-8"',
+    "cache-control": "no-store"
+  })
+  response.end(JSON.stringify({ error: "Authentifizierung erforderlich." }))
 }
 
 export async function closeReviewFrontendServer(): Promise<void> {
@@ -701,10 +813,25 @@ async function routeReviewRequest(
   }
 
   if ((method === "GET" || method === "HEAD") && requestUrl.pathname.startsWith("/files/")) {
+    const rawRelative = requestUrl.pathname.replace("/files/", "")
+    const safeRelative = validateAssetRelativePath(rawRelative)
+    if (!safeRelative) {
+      respondJson(response, 404, { error: "Datei nicht gefunden." })
+      return
+    }
+    const signature = requestUrl.searchParams.get("sig")
+    if (
+      dependencies.runtimeConfig.assetUrlSecret &&
+      !verifyAssetSignature(rawRelative.replace(/^\/+/, ""), signature, dependencies.runtimeConfig.assetUrlSecret) &&
+      !hasValidBasicAuth(request, dependencies.runtimeConfig)
+    ) {
+      respondJson(response, 403, { error: "Asset-Link ist nicht signiert oder abgelaufen." })
+      return
+    }
     await serveOutputFile(
       response,
       dependencies.runtimeConfig.outputDir,
-      requestUrl.pathname.replace("/files/", ""),
+      decodeURIComponent(safeRelative),
       method === "HEAD"
     )
     return
@@ -810,8 +937,19 @@ async function serveOutputFile(
   relativePath: string,
   headOnly = false
 ) {
-  const filePath = resolve(outputRoot, relativePath)
-  const content = await readFile(filePath)
+  const root = resolve(outputRoot)
+  const filePath = resolve(root, relativePath)
+  if (!filePath.startsWith(`${root}/`)) {
+    respondJson(response, 404, { error: "Datei nicht gefunden." })
+    return
+  }
+  let content: Buffer
+  try {
+    content = await readFile(filePath)
+  } catch {
+    respondJson(response, 404, { error: "Datei nicht gefunden." })
+    return
+  }
   const extension = filePath.split(".").at(-1)?.toLowerCase()
   const contentType =
     extension === "png"
@@ -824,14 +962,26 @@ async function serveOutputFile(
             ? "video/mp4"
             : extension === "mp3"
               ? "audio/mpeg"
-              : extension === "webm"
-                ? "audio/webm"
-                : "application/octet-stream"
+              : extension === "m4a"
+                ? "audio/mp4"
+                : extension === "wav"
+                  ? "audio/wav"
+                  : extension === "ogg"
+                    ? "audio/ogg"
+                    : extension === "webm"
+                      ? "audio/webm"
+                      : extension === "gif"
+                        ? "image/gif"
+                        : extension === "pdf"
+                          ? "application/pdf"
+                          : "application/octet-stream"
 
   response.writeHead(200, {
     "cache-control": "no-store, max-age=0",
     "content-type": contentType,
-    "content-length": String(content.byteLength)
+    "content-length": String(content.byteLength),
+    "content-security-policy": "default-src 'none'",
+    "x-content-type-options": "nosniff"
   })
   response.end(headOnly ? undefined : content)
 }
