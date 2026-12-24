@@ -27,6 +27,7 @@ services:
     volumes:
       - influence_production_content:/app/content
       - influence_production_runtime:/var/lib/influence
+      - ${INFLUENCE_SSH_DIR:-../influence-runtime/ssh}:/home/influence/.ssh:ro
     ports:
       - "${INFLUENCE_REVIEW_PORT:-3040}:3040"
     restart: unless-stopped
@@ -47,6 +48,7 @@ services:
     volumes:
       - influence_production_content:/app/content
       - influence_production_runtime:/var/lib/influence
+      - ${INFLUENCE_SSH_DIR:-../influence-runtime/ssh}:/home/influence/.ssh:ro
     restart: unless-stopped
     command: ["node", "bin/influence.js", "publish", "worker", "--interval", "${PUBLICATION_WORKER_INTERVAL:-60}"]
 

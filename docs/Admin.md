@@ -64,7 +64,9 @@ Für den Produktionsbetrieb stehen explizite Befehle bereit:
 ```
 
 Produktions-Compose bindet keinen Quellcode vom Host ein und verwendet eigene
-benannte Volumes für Content und Runtime-Daten.
+benannte Volumes für Content und Runtime-Daten. Für private Git-Remotes kann
+`INFLUENCE_SSH_DIR` auf ein schreibgeschützt eingebundenes SSH-Verzeichnis
+zeigen (z. B. `/home/peregrinus/.ssh`).
 
 ### Wichtige Variablen
 
