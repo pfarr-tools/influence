@@ -544,7 +544,7 @@ Die Post-Ansicht erzeugt cache-gebrochene Datei-URLs. Wenn trotzdem alte Artefak
 ## MCP, OAuth und Reverse Proxy
 
 Die MCP-/OAuth-Konfiguration ist optional und standardmäßig deaktiviert. Die
-wichtigsten Variablen sind `MCP_ENABLED`, `MCP_BASE_URL`, `MCP_OWNER_PASSWORD`,
+wichtigsten Variablen sind `MCP_ENABLED`, `MCP_BASE_URL`, `PASSKEY_DATA_DIR`,
 `MCP_OWNER_SUBJECT`, `MCP_ALLOWED_REDIRECT_ORIGINS`, `MCP_ALLOW_DCR`,
 `MCP_ALLOW_CIMD`, `INFLUENCE_STATE_DIR`, `REVIEW_BASIC_AUTH_USER`,
 `REVIEW_BASIC_AUTH_PASSWORD`, `ASSET_URL_SECRET`, `RATE_LIMIT_*` und

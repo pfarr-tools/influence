@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { createHash, randomBytes } from "node:crypto"
-import { mkdtemp, rm, cp } from "node:fs/promises"
+import { createHash, createHmac, randomBytes } from "node:crypto"
+import { mkdtemp, rm, cp, mkdir, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createServer as createNetServer } from "node:net"
@@ -21,6 +21,12 @@ function pkce() {
   return { verifier, challenge }
 }
 
+function passkeyCookie(secret: Buffer, exp = Date.now() + 3_600_000): string {
+  const body = Buffer.from(JSON.stringify({ exp })).toString("base64url")
+  const signature = createHmac("sha256", secret).update(body).digest("base64url")
+  return `influence_session=${body}.${signature}`
+}
+
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createNetServer()
@@ -37,6 +43,7 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
   let server: ReturnType<typeof createMcpStandaloneServer>
   let bundle: McpRuntimeBundle
   let base: string
+  let passkeySecret: Buffer
 
   beforeEach(async () => {
     tempDir = await mkdtemp(join(tmpdir(), "influence-mcp-test-"))
@@ -44,6 +51,10 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
     await cp(fixturePath, calendarPath)
     const port = await freePort()
     base = `http://127.0.0.1:${port}`
+    passkeySecret = randomBytes(32)
+    const passkeyDir = join(tempDir, "passkey")
+    await mkdir(passkeyDir, { recursive: true })
+    await writeFile(join(passkeyDir, "session-secret"), passkeySecret, { mode: 0o600 })
     const runtimeConfig: RuntimeConfig = {
       ...loadRuntimeConfig(),
       calendarPath,
@@ -53,8 +64,8 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
       publicBaseUrl: base,
       mcpEnabled: true,
       mcpBaseUrl: base,
-      mcpOwnerPassword: "owner-secret",
       mcpOwnerSubject: "owner-christoph",
+      passkeyDataDir: join(tempDir, "passkey"),
       mcpAllowPrivateMetadataUrls: true,
       reviewBasicAuthUser: "",
       reviewBasicAuthPassword: "",
@@ -110,16 +121,21 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
       resource: `${base}/mcp`
     })
     if (scope !== undefined) params.set("scope", scope)
-    const getResponse = await fetch(`${base}/oauth/authorize?${params}`)
+    const cookie = passkeyCookie(passkeySecret)
+    const unauthenticated = await fetch(`${base}/oauth/authorize?${params}`, { redirect: "manual" })
+    expect(unauthenticated.status).toBe(302)
+    expect(unauthenticated.headers.get("location")).toBe(`/auth/login?next=${encodeURIComponent(`/oauth/authorize?${params}`)}`)
+    const getResponse = await fetch(`${base}/oauth/authorize?${params}`, { headers: { cookie } })
     expect(getResponse.status).toBe(200)
     const html = await getResponse.text()
     expect(html).toContain("ChatGPT Test")
+    expect(html).not.toContain("owner_password")
+    expect(html).not.toContain("type=\"password\"")
     const form = new URLSearchParams(params)
-    form.set("owner_password", "owner-secret")
     form.set("decision", "approve")
     const postResponse = await fetch(`${base}/oauth/authorize`, {
       method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie },
       body: form,
       redirect: "manual"
     })
@@ -160,6 +176,43 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
     })
     return response
   }
+
+  it("redirects OAuth authorization to passkey login and rejects expired passkey cookies", async () => {
+    const client = await register("influence.read")
+    const pair = pkce()
+    const params = new URLSearchParams({
+      response_type: "code",
+      client_id: client.client_id,
+      redirect_uri: "https://chatgpt.example/callback",
+      code_challenge: pair.challenge,
+      code_challenge_method: "S256",
+      state: "state-123",
+      resource: `${base}/mcp`
+    })
+    const noSession = await fetch(`${base}/oauth/authorize?${params}`, { redirect: "manual" })
+    expect(noSession.status).toBe(302)
+    expect(noSession.headers.get("location")).toBe(`/auth/login?next=${encodeURIComponent(`/oauth/authorize?${params}`)}`)
+    const expired = await fetch(`${base}/oauth/authorize?${params}`, {
+      headers: { cookie: passkeyCookie(passkeySecret, Date.now() - 1000) },
+      redirect: "manual"
+    })
+    expect(expired.status).toBe(302)
+    const tampered = await fetch(`${base}/oauth/authorize?${params}`, {
+      headers: { cookie: passkeyCookie(passkeySecret).replace(/\.[^.]+$/, ".tampered") },
+      redirect: "manual"
+    })
+    expect(tampered.status).toBe(302)
+    const form = new URLSearchParams(params)
+    form.set("decision", "approve")
+    const postWithoutSession = await fetch(`${base}/oauth/authorize`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: form,
+      redirect: "manual"
+    })
+    expect(postWithoutSession.status).toBe(302)
+    expect(postWithoutSession.headers.get("location")).toContain("/auth/login?next=")
+  })
 
   it("publishes RFC 9728 and RFC 8414 metadata and challenges missing/invalid tokens", async () => {
     const resourceMetaPath = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`)
@@ -315,9 +368,20 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
   })
 
   it("discovers all tools, enforces real per-tool scopes, and executes authorized content operations", async () => {
-    const client = await register("influence.read influence.content.write")
-    // Default scope when omitted is least-privilege read.
-    const readGrant = await authorizeCode(client.client_id, undefined)
+    const client = await register()
+    // Omitted scope asks for all supported scopes by default.
+    const allGrant = await authorizeCode(client.client_id, undefined)
+    const allToken = await exchange(client.client_id, allGrant.code, allGrant.verifier)
+    expect(allToken.body.scope).toBe([
+      "influence.read",
+      "influence.content.write",
+      "influence.media.write",
+      "influence.approve",
+      "influence.publish",
+      "influence.destructive"
+    ].join(" "))
+    // Explicit smaller scope stays possible for read-only clients and step-up tests.
+    const readGrant = await authorizeCode(client.client_id, "influence.read")
     const readToken = await exchange(client.client_id, readGrant.code, readGrant.verifier)
     expect(readToken.body.scope).toBe("influence.read")
     const initResponse = await mcpRequest(readToken.body.access_token, undefined, "initialize", {
@@ -450,7 +514,7 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
     const service = new OAuthService({
       stateDir: join(tempDir, "cimd-state"),
       baseUrl: base,
-      ownerPassword: "owner-secret",
+      passkeySessionSecret: passkeySecret,
       allowCimd: true,
       allowPrivateMetadataUrls: true,
       fetchImpl
@@ -471,7 +535,7 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
     const chatGptService = new OAuthService({
       stateDir: join(tempDir, "cimd-state-chatgpt"),
       baseUrl: base,
-      ownerPassword: "owner-secret",
+      passkeySessionSecret: passkeySecret,
       allowCimd: true,
       allowPrivateMetadataUrls: true,
       fetchImpl: chatGptFetch
@@ -483,7 +547,7 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
     const strictService = new OAuthService({
       stateDir: join(tempDir, "cimd-state-strict"),
       baseUrl: base,
-      ownerPassword: "owner-secret",
+      passkeySessionSecret: passkeySecret,
       allowCimd: true,
       allowPrivateMetadataUrls: false,
       fetchImpl
@@ -498,7 +562,7 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
     const mismatchService = new OAuthService({
       stateDir: join(tempDir, "cimd-state-mismatch"),
       baseUrl: base,
-      ownerPassword: "owner-secret",
+      passkeySessionSecret: passkeySecret,
       allowCimd: true,
       allowPrivateMetadataUrls: true,
       fetchImpl: mismatchFetch

@@ -1,4 +1,5 @@
-import { dirname, resolve } from "node:path"
+import { readFile } from "node:fs/promises"
+import { dirname, join, resolve } from "node:path"
 import { loadRuntimeConfig, type RuntimeConfig } from "../../config/runtime-config.js"
 import { createApplicationService, createDefaultApplicationDependencies } from "../app/dependencies.js"
 import type { ApplicationServiceDependencies } from "../app/application-service.js"
@@ -20,7 +21,8 @@ export interface CreateMcpRuntimeOptions {
   runtimeConfig?: RuntimeConfig
   overrides?: Partial<ApplicationServiceDependencies>
   baseUrl?: string
-  ownerPassword?: string
+  passkeyDataDir?: string
+  passkeySessionSecret?: string | Buffer
   fetchImpl?: typeof fetch
   now?: () => Date
 }
@@ -40,18 +42,24 @@ export async function createMcpRuntimeBundle(
   } catch {
     throw new Error("MCP_BASE_URL must be a valid absolute URL.")
   }
-  const localhostAllowed = options.ownerPassword !== undefined || runtimeConfig.mcpAllowPrivateMetadataUrls === true
+  const localhostAllowed = runtimeConfig.mcpAllowPrivateMetadataUrls === true
   if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && localhostAllowed && ["localhost", "127.0.0.1"].includes(parsed.hostname))) {
     throw new Error("MCP_BASE_URL must use HTTPS (http is allowed only for localhost development).")
   }
   if (parsed.pathname !== "/" && parsed.pathname !== "") {
     throw new Error("MCP_BASE_URL must be an origin without a path prefix; the canonical MCP URL is <origin>/mcp.")
   }
-  const ownerPassword = options.ownerPassword ?? runtimeConfig.mcpOwnerPassword ?? ""
-  if (!ownerPassword) {
-    throw new Error("MCP_OWNER_PASSWORD is required when MCP_ENABLED=true to protect OAuth owner consent.")
-  }
   const stateDir = resolve(runtimeConfig.stateDir ?? dirname(resolve(runtimeConfig.tokenStorePath ?? "../influence-runtime/tokens.json")))
+  const passkeyDataDir = options.passkeyDataDir ?? (runtimeConfig.passkeyDataDir?.trim() || process.env.PASSKEY_DATA_DIR?.trim() || join(stateDir, "passkey"))
+  let passkeySessionSecret = options.passkeySessionSecret
+  if (!passkeySessionSecret) {
+    try {
+      passkeySessionSecret = await readFile(join(passkeyDataDir, "session-secret"))
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new Error(`Passkey session secret is required for MCP/OAuth owner consent (looked in ${join(passkeyDataDir, "session-secret")}): ${detail}`)
+    }
+  }
   const app = createApplicationService(runtimeConfig, options.overrides)
   const operations = new OperationManager(stateDir)
   await operations.recoverInterrupted()
@@ -63,7 +71,7 @@ export async function createMcpRuntimeBundle(
     allowCimd: runtimeConfig.mcpAllowCimd,
     allowPrivateMetadataUrls: runtimeConfig.mcpAllowPrivateMetadataUrls,
     allowedRedirectOrigins: runtimeConfig.mcpAllowedRedirectOrigins,
-    ownerPassword,
+    passkeySessionSecret,
     ownerSubject: runtimeConfig.mcpOwnerSubject,
     accessTokenTtlSeconds: runtimeConfig.mcpTokenTtlSeconds,
     refreshTokenTtlSeconds: runtimeConfig.mcpRefreshTtlSeconds,

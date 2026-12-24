@@ -19,8 +19,9 @@ allgemeinen Dateisystem-, Git- oder Shell-Werkzeuge bereit.
    ```dotenv
    MCP_ENABLED=true
    MCP_BASE_URL=https://influence.example.org
-   MCP_OWNER_PASSWORD=<langes-einmaliges-besitzerpasswort>
    MCP_OWNER_SUBJECT=meine-redaktion
+   # In Produktion wird das Passkey-Runtime-Verzeichnis read-only nach
+   # /run/influence-passkey gemountet (PASSKEY_DATA_DIR).
    # Optional:
    # MCP_ALLOWED_REDIRECT_ORIGINS=https://chatgpt.com,https://chat.openai.com
    # REVIEW_BASIC_AUTH_USER=review
@@ -32,7 +33,11 @@ allgemeinen Dateisystem-, Git- oder Shell-Werkzeuge bereit.
    Entwicklung darf `http://localhost` verwenden). Der Zustandsordner liegt
    außerhalb von `content/` und des deployten Quellbaums, standardmäßig im
    Verzeichnis von `TOKEN_STORE_PATH` (`/var/lib/influence` im Container) bzw.
-   unter `INFLUENCE_STATE_DIR`.
+   unter `INFLUENCE_STATE_DIR`. Die Besitzerauthentifizierung nutzt
+   ausschließlich den bestehenden **Passkey-Gateway** (`/auth/*`,
+   `influence_session`-Cookie); es gibt kein Passwort für den MCP-OAuth-
+   Consent. Der Container liest dafür `PASSKEY_DATA_DIR/session-secret`
+   (read-only gemountet) und verifiziert die HMAC-signierte Passkey-Sitzung.
 
 2. Reverse Proxy einrichten. `/mcp`, `/.well-known/*` (RFC 9728/8414),
    `/oauth/*` und bestehende `/publish/*`-Rückrufe müssen ohne vorgeschaltete
@@ -97,12 +102,14 @@ erlaubten Redirect-Origins einschränken willst, setze
 nur akzeptiert, wenn `MCP_ALLOW_PRIVATE_METADATA_URLS=true` ausschließlich in
 lokalen Testumgebungen gesetzt ist.
 
-Beim Autorisieren öffnet sich die Consent-Seite von Influence. Nur die
-Besitzerin/der Besitzer mit dem unter `MCP_OWNER_PASSWORD` gesetzten Passwort
-kann die angefragten Scopes freigeben. Eine Registrierung bei ChatGPT oder
-einem Drittanbieter gewährt allein keinen Zugriff auf Influence-Inhalte.
-Zum Schutz gegen CSRF sind Herkunft, exakte Redirect-URI, PKCE (S256),
-`state` und `iss` sowie Audience/Resource (RFC 8707) verpflichtend.
+Beim Autorisieren leitet Influence den Browser auf den vorhandenen
+Passkey-Gateway (`/auth/login?next=…`) um. Nach der Passkey-Anmeldung kehrt der
+Browser zur Consent-Seite zurück, die die signierte Passkey-Sitzung prüft und
+die angefragten Scopes anzeigt. Die Freigabe ist nur mit gültiger
+Passkey-Sitzung möglich; eine Registrierung bei ChatGPT oder einem
+Drittanbieter gewährt allein keinen Zugriff auf Influence-Inhalte. Zum Schutz
+gegen CSRF sind Herkunft, exakte Redirect-URI, PKCE (S256), `state` und `iss`
+sowie Audience/Resource (RFC 8707) verpflichtend.
 
 ### Scope-Modell
 
@@ -115,10 +122,13 @@ Zum Schutz gegen CSRF sind Herkunft, exakte Redirect-URI, PKCE (S256),
 | `influence.publish` | Planen, Umplanen, Abbrechen, sofort Veröffentlichen, fällige Jobs ausführen, Deployment prüfen/retry/manuell bestätigen |
 | `influence.destructive` | Löschen von Beiträgen/Assets sowie explizite, begründete Overrides |
 
-Ohne `scope`-Parameter wird bei einer neuen Autorisierung die minimale
-Berechtigung `influence.read` erteilt. `tools/list` liefert trotzdem **alle**
-Werkzeuge mit ihren tatsächlichen Scopes in `_meta["influence/requiredScopes"]`
-und dem OAuth-Sicherheitsdeskriptor. Ruft ein Client ein Werkzeug ohne
+Ohne `scope`-Parameter werden bei einer neuen Autorisierung **alle**
+unterstützten Scopes angefragt und nach Bestätigung erteilt; explizit
+angeforderte Teilmengen bleiben möglich (z. B. Step-up mit `influence.read`).
+`tools/list` liefert unabhängig vom Token-Scope **alle** Werkzeuge mit ihren
+tatsächlichen Scopes in `_meta["influence/requiredScopes"]`, in
+`_meta.securitySchemes` (`{ type: "oauth2", scopes: [...] }`) und im
+detaillierten `_meta["influence/securityDescriptor"]`. Ruft ein Client ein Werkzeug ohne
 ausreichenden Scope auf, antwortet der Server mit HTTP **403**,
 `WWW-Authenticate: Bearer error="insufficient_scope", scope="…",
 resource_metadata="…"` und einem JSON-RPC-Fehler, sodass ChatGPT einen
@@ -229,7 +239,8 @@ Destructive-Scope, eine Begründung und werden auditiert.
 
 - **401/404 auf `/mcp`:** Proxy prüft Basic Auth oder blockiert
   `/.well-known/*`/`/oauth/*`; `MCP_BASE_URL` muss exakt der öffentlichen
-  HTTPS-Origin entsprechen.
+  HTTPS-Origin entsprechen. Der OAuth-Consent leitet auf `/auth/login` des
+  Passkey-Gateways um; dieser Pfad muss über den Proxy erreichbar sein.
 - **`invalid_client` bei CIMD:** Client-Metadaten-URL nicht erreichbar,
   falsches `client_id` im Dokument oder private IP ohne Testfreigabe.
 - **`invalid_grant` nach langer Pause:** Refresh-Token abgelaufen/widerrufen;
@@ -237,8 +248,8 @@ Destructive-Scope, eine Begründung und werden auditiert.
 - **Werkzeug fehlt in ChatGPT:** Connector neu verbinden bzw.
   `tools/list` prüfen; alle Werkzeuge werden unabhängig vom aktuellen Scope
   gelistet, Schreibzugriffe lösen ggf. Step-up-Consent aus.
-- **MCP deaktiviert:** `MCP_ENABLED=true`, `MCP_BASE_URL` und
-  `MCP_OWNER_PASSWORD` setzen und Prozess neu starten.
+- **MCP deaktiviert:** `MCP_ENABLED=true`, `MCP_BASE_URL` und den
+  Passkey-Gateway (`PASSKEY_DATA_DIR`) konfigurieren und Prozess neu starten.
 
 Weiterführende Referenzen (aktuellen Stand vor Produktivbetrieb prüfen):
 [OpenAI Plugin Auth](https://developers.openai.com/plugins/build/auth),

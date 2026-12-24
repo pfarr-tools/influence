@@ -159,7 +159,8 @@ Datenschutzprüfung und manuelle Tests erforderlich.
 ## MCP, Blog und Hintergrundbetrieb
 
 Der MCP-Server ist standardmäßig deaktiviert und wird mit `MCP_ENABLED=true`,
-`MCP_BASE_URL` (HTTPS-Origin) und `MCP_OWNER_PASSWORD` aktiviert. Er läuft auf
+`MCP_BASE_URL` (HTTPS-Origin) und dem vorhandenen Passkey-Gateway
+(`PASSKEY_DATA_DIR` für das signierte Passkey-Sitzungsgeheimnis) aktiviert. Er läuft auf
 Wunsch im Review-Server (`/mcp`, `/oauth/*`, `/.well-known/*`) oder dediziert
 über `./influence mcp serve`. Eine vollständige Anleitung inklusive
 ChatGPT-Connector, OAuth-Scopes und Reverse-Proxy-Regeln steht in

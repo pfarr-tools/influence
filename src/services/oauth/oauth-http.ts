@@ -45,7 +45,12 @@ export async function handleOAuthHttpRequest(
     try {
       const params = url.searchParams
       const requestInfo = await service.validateAuthorizationRequest(params)
-      sendHtml(response, 200, renderConsentPage(params, requestInfo.client.client_name, requestInfo.scopes, undefined))
+      const cookie = requestHeader(request, "cookie")
+      if (!service.isOwnerSessionValid(cookie)) {
+        redirectToPasskeyLogin(response, `${url.pathname}${url.search}`)
+        return true
+      }
+      sendHtml(response, 200, renderConsentPage(params, requestInfo.client.client_name, requestInfo.scopes))
     } catch (error) {
       sendAuthorizeErrorHtml(response, error)
     }
@@ -60,24 +65,23 @@ export async function handleOAuthHttpRequest(
         const value = body.get(key)
         if (value !== null) params.set(key, value)
       }
-      const password = body.get("owner_password") ?? ""
-      const decision = body.get("decision") === "approve"
-      try {
-        const redirect = await service.authorize(params, password, decision)
-        response.writeHead(302, {
-          location: redirect,
-          "cache-control": "no-store",
-          pragma: "no-cache"
-        })
-        response.end()
-      } catch (error) {
-        if (error instanceof OAuthError && error.error === "access_denied" && error.status === 401) {
-          const info = await service.validateAuthorizationRequest(params)
-          sendHtml(response, 401, renderConsentPage(params, info.client.client_name, info.scopes, "Die Besitzerauthentifizierung ist fehlgeschlagen."))
-          return true
-        }
-        throw error
+      const origin = requestHeader(request, "origin")
+      if (origin && origin !== service.issuer) {
+        throw new OAuthError("invalid_request", "Origin does not match the authorization server.", 403)
       }
+      const cookie = requestHeader(request, "cookie")
+      if (!service.isOwnerSessionValid(cookie)) {
+        redirectToPasskeyLogin(response, `/oauth/authorize?${params.toString()}`)
+        return true
+      }
+      const decision = body.get("decision") === "approve"
+      const redirect = await service.authorize(params, cookie, decision)
+      response.writeHead(302, {
+        location: redirect,
+        "cache-control": "no-store",
+        pragma: "no-cache"
+      })
+      response.end()
     } catch (error) {
       sendAuthorizeErrorHtml(response, error)
     }
@@ -132,8 +136,7 @@ export async function handleOAuthHttpRequest(
 function renderConsentPage(
   params: URLSearchParams,
   clientName: string,
-  scopes: InfluenceScope[],
-  errorMessage?: string
+  scopes: InfluenceScope[]
 ): string {
   const hidden = ["response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state", "scope", "resource"]
     .map((key) => {
@@ -170,18 +173,15 @@ code{font-size:.85em;background:#eef2f6;padding:.1rem .3rem;border-radius:.3rem}
 <main>
 <h1>Zugriff auf Influence erlauben?</h1>
 <p><strong>${escapeHtml(clientName)}</strong> möchte auf deine Influence-Instanz zugreifen.</p>
-<p class="meta">Nur der Eigentümer dieser selbst gehosteten Instanz kann editoriale Rechte freigeben. Eine Registrierung bei einem Drittanbieter gewährt keinen Zugriff auf Influence-Inhalte.</p>
-${errorMessage ? `<p class="error" role="alert">${escapeHtml(errorMessage)}</p>` : ""}
+<p class="meta">Du bist über den Passkey-Gateway dieser Influence-Instanz angemeldet. Eine Registrierung bei einem Drittanbieter gewährt keinen Zugriff auf Influence-Inhalte.</p>
 <h2>Angeforderte Berechtigungen</h2>
 <ul>${scopeItems}</ul>
 <p class="meta">Verfügbare Scopes: ${allScopes}</p>
 <form method="post" action="/oauth/authorize">
 ${hidden}
-<label for="owner_password">Besitzerpasswort von Influence</label>
-<input id="owner_password" name="owner_password" type="password" autocomplete="current-password" required>
 <div class="actions">
 <button type="submit" name="decision" value="approve">Zugriff erlauben</button>
-<button class="deny" type="submit" name="decision" value="deny" formnovalidate>Ablehnen</button>
+<button class="deny" type="submit" name="decision" value="deny">Ablehnen</button>
 </div>
 </form>
 </main>
@@ -276,6 +276,21 @@ function parseBasicAuth(value: string | undefined): { clientId: string; clientSe
   } catch {
     return undefined
   }
+}
+
+function redirectToPasskeyLogin(response: ServerResponse, nextPath: string): void {
+  const safeNext = nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/"
+  response.writeHead(302, {
+    location: `/auth/login?next=${encodeURIComponent(safeNext)}`,
+    "cache-control": "no-store",
+    pragma: "no-cache"
+  })
+  response.end()
+}
+
+function requestHeader(request: IncomingMessage, name: string): string | undefined {
+  const value = request.headers[name]
+  return Array.isArray(value) ? value[0] : value
 }
 
 function escapeHtml(value: string): string {

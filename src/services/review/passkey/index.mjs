@@ -72,6 +72,17 @@ function unsign(value) {
   } catch { return null; }
 }
 
+function safeNextPath(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 2048) return '/';
+  if (!value.startsWith('/') || value.startsWith('//') || value.includes('\\') || value.includes('\r') || value.includes('\n') || value.includes('\0')) return '/';
+  return value;
+}
+
+function loginRedirectPath(request, url) {
+  const next = safeNextPath(url.searchParams.get('next') ?? request.headers['x-forwarded-uri'] ?? '/');
+  return `/auth/login?next=${encodeURIComponent(next)}`;
+}
+
 async function getCredential() {
   try { return JSON.parse(await readFile(credentialFile, 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
@@ -137,7 +148,7 @@ async function handle(request, response) {
       response.writeHead(204, { 'cache-control': 'no-store' });
       return response.end();
     }
-    return redirect(response, (await getCredential()) ? '/auth/login' : '/auth/setup');
+    return redirect(response, (await getCredential()) ? loginRedirectPath(request, url) : `/auth/setup?next=${encodeURIComponent(safeNextPath(url.searchParams.get('next') ?? request.headers['x-forwarded-uri'] ?? '/'))}`);
   }
   if (url.pathname === '/auth/setup' && request.method === 'GET') return servePage(response, 'setup.html');
   if (url.pathname === '/auth/login' && request.method === 'GET') return servePage(response, 'login.html');
@@ -176,7 +187,7 @@ async function handle(request, response) {
         await unlink(tempFile).catch(() => {});
       }
       response.setHeader('set-cookie', [`${sessionName}=${signed({ exp: Date.now() + sessionLifetime })}; ${cookieOptions(43200)}`, `${ceremonyName}=; ${cookieOptions(0)}`]);
-      return sendJson(response, 200, { redirect: '/' });
+      return sendJson(response, 200, { redirect: safeNextPath(body.next) });
     }
     if (url.pathname === '/auth/login/options') {
       const credential = await getCredential();
@@ -199,7 +210,7 @@ async function handle(request, response) {
       await writeFile(tempFile, JSON.stringify(credential), { mode: 0o600, flag: 'wx' });
       await rename(tempFile, credentialFile);
       response.setHeader('set-cookie', [`${sessionName}=${signed({ exp: Date.now() + sessionLifetime })}; ${cookieOptions(43200)}`, `${ceremonyName}=; ${cookieOptions(0)}`]);
-      return sendJson(response, 200, { redirect: '/' });
+      return sendJson(response, 200, { redirect: safeNextPath(body.next) });
     }
     if (url.pathname === '/auth/logout') {
       response.setHeader('set-cookie', `${sessionName}=; ${cookieOptions(0)}`);

@@ -5,6 +5,7 @@ x-environment: &environment
   OUTPUT_DIR: /app/content
   TOKEN_STORE_PATH: /var/lib/influence/tokens.json
   TZ: ${TZ:-Europe/Berlin}
+  PASSKEY_DATA_DIR: /run/influence-passkey
   GIT_CONFIG_COUNT: "2"
   GIT_CONFIG_KEY_0: user.name
   GIT_CONFIG_VALUE_0: ${GIT_USER_NAME:-Influence}
@@ -28,6 +29,7 @@ services:
       - influence_production_content:/app/content
       - influence_production_runtime:/var/lib/influence
       - ${INFLUENCE_SSH_DIR:-../influence-runtime/ssh}:/home/influence/.ssh:ro
+      - ${PASSKEY_DATA_DIR:-../influence-runtime/passkey}:/run/influence-passkey:ro
     ports:
       - "${INFLUENCE_REVIEW_PORT:-3040}:3040"
     restart: unless-stopped

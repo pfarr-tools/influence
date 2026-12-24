@@ -4,6 +4,7 @@ import { join } from "node:path"
 
 import { withFileLock } from "../storage/file-lock.js"
 import { fetchSafeMetadata, validateRedirectUri } from "./url-safety.js"
+import { verifyPasskeySessionCookie } from "./passkey-session.js"
 
 export const influenceScopes = [
   "influence.read",
@@ -102,7 +103,8 @@ export interface OAuthServiceOptions {
   allowCimd?: boolean
   allowPrivateMetadataUrls?: boolean
   allowedRedirectOrigins?: string[]
-  ownerPassword: string
+  /** Shared secret from the existing Influence passkey gateway runtime store. */
+  passkeySessionSecret: string | Buffer
   ownerSubject?: string
   accessTokenTtlSeconds?: number
   refreshTokenTtlSeconds?: number
@@ -133,6 +135,7 @@ export class OAuthService {
   readonly issuer: string
   readonly resourceUrl: string
   private readonly storePath: string
+  private readonly passkeySessionSecret: string | Buffer
   private readonly fetchImpl: typeof fetch
   private readonly now: () => Date
   private readonly accessTtl: number
@@ -145,6 +148,7 @@ export class OAuthService {
     this.issuer = base.origin + base.pathname.replace(/\/+$/, "")
     this.resourceUrl = `${this.issuer}/mcp`
     this.storePath = join(options.stateDir, "oauth-store.json")
+    this.passkeySessionSecret = options.passkeySessionSecret
     this.fetchImpl = options.fetchImpl ?? fetch
     this.now = options.now ?? (() => new Date())
     this.accessTtl = options.accessTokenTtlSeconds ?? 3600
@@ -380,7 +384,13 @@ export class OAuthService {
     const rawScope = params.get("scope")
     let scopes: InfluenceScope[]
     if (rawScope === null || rawScope.trim() === "") {
-      scopes = ["influence.read"]
+      // Ask for all scopes the client is allowed to use by default; for a client
+      // registered without a scope restriction (the normal ChatGPT flow) this
+      // means all supported Influence scopes in one consent.
+      const allowedByClient = client.scope
+        ? client.scope.split(/\s+/).filter((value): value is InfluenceScope => (influenceScopes as readonly string[]).includes(value))
+        : [...influenceScopes]
+      scopes = allowedByClient.length > 0 ? allowedByClient : [...influenceScopes]
     } else {
       scopes = this.parseScopes(rawScope)
     }
@@ -390,14 +400,16 @@ export class OAuthService {
     return { client, redirectUri, codeChallenge, scopes, resource, state }
   }
 
-  async authorize(params: URLSearchParams, ownerPassword: string, approve: boolean): Promise<string> {
+  /** Checks whether the request carries a valid signed passkey gateway session. */
+  isOwnerSessionValid(cookieHeader: string | undefined): boolean {
+    return verifyPasskeySessionCookie(cookieHeader, this.passkeySessionSecret, this.now().getTime()).valid
+  }
+
+  async authorize(params: URLSearchParams, sessionCookie: string | undefined, approve: boolean): Promise<string> {
+    if (!this.isOwnerSessionValid(sessionCookie)) {
+      throw new OAuthError("login_required", "Owner passkey authentication is required.", 401)
+    }
     const request = await this.validateAuthorizationRequest(params)
-    if (!this.options.ownerPassword) {
-      throw new OAuthError("temporarily_unavailable", "Owner authentication is not configured.", 503)
-    }
-    if (!safeEqual(ownerPassword, this.options.ownerPassword)) {
-      throw new OAuthError("access_denied", "Owner authentication failed.", 401)
-    }
     const redirect = new URL(request.redirectUri)
     if (!approve) {
       redirect.searchParams.set("error", "access_denied")

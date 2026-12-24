@@ -38,8 +38,8 @@ export interface RuntimeConfig {
   mcpAllowedOrigins?: string[]
   mcpOAuthEnabled?: boolean
   mcpOwnerSubject?: string
-  mcpOwnerPassword?: string
   mcpConsentSecret?: string
+  passkeyDataDir?: string
   mcpAllowPrivateMetadataUrls?: boolean
   mcpTokenTtlSeconds?: number
   mcpRefreshTtlSeconds?: number
@@ -101,8 +101,8 @@ export function loadRuntimeConfig(): RuntimeConfig {
     mcpAllowedOrigins: readList("MCP_ALLOWED_ORIGINS"),
     mcpOAuthEnabled: readBoolean("MCP_OAUTH_ENABLED", true),
     mcpOwnerSubject: readEnv("MCP_OWNER_SUBJECT", "influence-owner"),
-    mcpOwnerPassword: readEnv("MCP_OWNER_PASSWORD", ""),
     mcpConsentSecret: readEnv("MCP_CONSENT_SECRET", ""),
+    passkeyDataDir: readEnv("PASSKEY_DATA_DIR", ""),
     mcpAllowPrivateMetadataUrls: readBoolean("MCP_ALLOW_PRIVATE_METADATA_URLS", false),
     mcpTokenTtlSeconds: readPositiveInt("MCP_TOKEN_TTL_SECONDS", 3600),
     mcpRefreshTtlSeconds: readPositiveInt("MCP_REFRESH_TTL_SECONDS", 60 * 60 * 24 * 30),

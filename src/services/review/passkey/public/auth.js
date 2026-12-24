@@ -60,11 +60,15 @@ button.addEventListener('click', async () => {
   status.textContent = 'Bitte folge den Anweisungen deines Geräts.';
   try {
     const registration = document.body.dataset.mode === 'register';
+    const next = new URLSearchParams(window.location.search).get('next');
     const options = prepareOptions(await post(`/auth/${registration ? 'register' : 'login'}/options`));
     const credential = registration
       ? await navigator.credentials.create({ publicKey: options })
       : await navigator.credentials.get({ publicKey: options });
-    const result = await post(`/auth/${registration ? 'register' : 'login'}/verify`, credentialPayload(credential, registration));
+    const result = await post(`/auth/${registration ? 'register' : 'login'}/verify`, {
+      ...credentialPayload(credential, registration),
+      ...(next ? { next } : {}),
+    });
     window.location.assign(result.redirect || '/');
   } catch (error) {
     status.textContent = error.name === 'NotAllowedError' ? 'Der Vorgang wurde abgebrochen. Du kannst es erneut versuchen.' : error.message;
