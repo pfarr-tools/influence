@@ -23,11 +23,16 @@ function lockPathFor(target: string): string {
  * Serializes asynchronous work across requests, workers, and separate processes.
  * The lock file carries the owner PID and creation time for diagnostics and stale recovery.
  */
-export async function withFileLock<T>(
+export interface FileLockHandle {
+  target: string
+  lockPath: string
+  handle: Awaited<ReturnType<typeof open>>
+}
+
+export async function acquireFileLock(
   target: string,
-  work: () => Promise<T>,
   options: FileLockOptions = {}
-): Promise<T> {
+): Promise<FileLockHandle> {
   const lockPath = lockPathFor(target)
   const staleAfterMs = options.staleAfterMs ?? 30_000
   const timeoutMs = options.timeoutMs ?? 15_000
@@ -53,12 +58,25 @@ export async function withFileLock<T>(
       await sleep(pollIntervalMs + Math.floor(Math.random() * 10))
     }
   }
+  return { target, lockPath, handle }
+}
 
+export async function releaseFileLock(lock: FileLockHandle | null | undefined): Promise<void> {
+  if (!lock) return
+  await lock.handle.close().catch(() => undefined)
+  await unlink(lock.lockPath).catch(() => undefined)
+}
+
+export async function withFileLock<T>(
+  target: string,
+  work: () => Promise<T>,
+  options: FileLockOptions = {}
+): Promise<T> {
+  const lock = await acquireFileLock(target, options)
   try {
     return await work()
   } finally {
-    await handle.close().catch(() => undefined)
-    await unlink(lockPath).catch(() => undefined)
+    await releaseFileLock(lock)
   }
 }
 

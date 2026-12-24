@@ -194,7 +194,7 @@ export async function handleReviewRequest(
       await routeReviewRequest(request, response, requestDependencies)
     }
     if (mutating) {
-      await withFileLock(join(runtimeConfig.outputDir, ".review-write"), execute)
+      await withFileLock(join(runtimeConfig.outputDir, ".writes", "content"), execute)
       shouldSyncContent = true
     } else {
       await execute()

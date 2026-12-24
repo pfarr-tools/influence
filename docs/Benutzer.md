@@ -172,3 +172,25 @@ Nein. Für die redaktionelle Bearbeitung ist die UI gedacht. Die CLI ist vor all
 
 - [Admin.md](Admin.md)
 - [CLI.md](CLI.md)
+
+## Blog-Artikel
+
+Beiträge können zusätzlich zum Social-Media-Content einen Blog-Artikel
+enthalten. Im Beitragseditor unter **Blog (statische Website)** lässt sich der
+Blog-Kanal aktivieren und der Artikel mit Titel, Slug, Autor, Datum, Auszug,
+Markdown-Text, Kategorien, Tags, SEO-Feldern, Medien (inkl. Alt-Text und Credit)
+sowie Quellen pflegen. Für reine Blog-Artikel kann der Social-Kanal deaktiviert
+werden; dann prüft die QA nur die Blog-Anforderungen und keine
+Social-Zeichenlimits.
+
+Blog-Artikel werden erst nach QA-Freigabe, ausdrücklicher
+Veröffentlichungsfreigabe und zum geplanten Termin durch den Hintergrund-Worker
+in das konfigurierte Website-Repository übernommen. In der
+Veröffentlichungswarteschlange zeigen Blog-Jobs getrennte Zustände wie
+„Build ausstehend“ oder „Build fehlgeschlagen“, den Commit/Permalink und
+Fehlermeldungen. Ein erfolgreicher Git-Push allein wird nicht als
+veröffentlicht angezeigt.
+
+Änderungen an einem freigegebenen Artikel setzen Freigaben zurück und entfernen
+geplante Jobs. Ein bereits veröffentlichter Artikel wird nur nach ausdrücklicher
+Freigabe als Update veröffentlicht.

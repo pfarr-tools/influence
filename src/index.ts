@@ -1,5 +1,6 @@
 import { Command, InvalidArgumentError } from "commander"
 import { readFile } from "node:fs/promises"
+import { unlinkSync } from "node:fs"
 import { resolve } from "node:path"
 
 import {
@@ -84,6 +85,7 @@ import { createMcpRuntimeBundle } from "./services/mcp/runtime.js"
 import { createMcpStandaloneServer } from "./services/mcp/standalone-server.js"
 import { runPublicationWorker } from "./services/publishing/worker.js"
 import { createApplicationService } from "./services/app/dependencies.js"
+import { acquireFileLock, releaseFileLock, type FileLockHandle } from "./services/storage/file-lock.js"
 import { loadBlogConfig } from "./services/blog/blog-config.js"
 import { mapBlogArticle } from "./services/blog/blog-mapping.js"
 
@@ -255,11 +257,64 @@ grundrechteCommand
     } catch (error) { handleCliError(error) }
   })
 
+let cliWriteLock: FileLockHandle | null = null
+let cliLockExitRegistered = false
+
+function commandPath(actionCommand: Command): string[] {
+  const path: string[] = [actionCommand.name()]
+  let parent = actionCommand.parent
+  while (parent) {
+    if (parent.parent) path.unshift(parent.name())
+    parent = parent.parent
+  }
+  return path
+}
+
+async function acquireCliWriteLock(actionCommand: Command): Promise<void> {
+  const path = commandPath(actionCommand)
+  const parent = actionCommand.parent?.name() ?? ""
+  const name = actionCommand.name()
+  if (["mcp", "review"].includes(parent)) return
+  if (parent === "publish" && ["preview", "worker"].includes(name)) return
+  // Blog commands use ApplicationService, which acquires the same content lock itself.
+  if (parent === "blog") return
+  if (parent === "content" && ["upload-asset", "delete-asset", "save-json"].includes(name)) return
+  if (parent === "calendar" && ["validate", "list-week", "list-month"].includes(name)) return
+  if (parent === "plan" && name === "validate") return
+  if (parent === "chat" && name === "show") return
+  if (path.length === 0) return
+  try {
+    cliWriteLock = await acquireFileLock(resolve(defaultOutputRoot, ".writes", "content"))
+    if (!cliLockExitRegistered) {
+      cliLockExitRegistered = true
+      process.once("exit", () => {
+        if (!cliWriteLock) return
+        try {
+          unlinkSync(cliWriteLock.lockPath)
+        } catch {
+          // Best-effort cleanup for abrupt process exit.
+        }
+      })
+    }
+  } catch (error) {
+    handleCliError(error)
+  }
+}
+
+program.hook("preAction", async (_thisCommand, actionCommand) => {
+  await acquireCliWriteLock(actionCommand)
+})
+
 program.hook("postAction", async (_thisCommand, actionCommand) => {
-  await syncContentRepository(
-    `Update content: ${actionCommand.name()}`,
-    runtimeConfig
-  )
+  try {
+    await syncContentRepository(
+      `Update content: ${actionCommand.name()}`,
+      runtimeConfig
+    )
+  } finally {
+    await releaseFileLock(cliWriteLock)
+    cliWriteLock = null
+  }
 })
 
 publishCommand.command("preview")

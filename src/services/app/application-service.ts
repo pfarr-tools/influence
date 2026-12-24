@@ -120,6 +120,10 @@ export class ApplicationService {
     return loadCalendarFromFile(this.calendarPath)
   }
 
+  private withContentLock<T>(work: () => Promise<T>): Promise<T> {
+    return withFileLock(join(this.outputRoot, ".writes", "content"), work)
+  }
+
   private async fingerprint(content: ContentPackage, baseDir: string) {
     return computeContentFingerprint(content, baseDir)
   }
@@ -357,7 +361,7 @@ export class ApplicationService {
 
   async savePlanDocument(document: unknown, expectedRevision?: string) {
     const parsed = calendarSchema.parse(document)
-    return withFileLock(this.calendarPath, async () => {
+    return this.withContentLock(async () => {
       const current = await loadCalendarFromFile(this.calendarPath)
       if (expectedRevision && computeCalendarRevision(current) !== expectedRevision) {
         throw conflict("Calendar revision is stale; reload the plan and retry.", {
@@ -380,7 +384,7 @@ export class ApplicationService {
     author?: string
     slug?: string
   }) {
-    return withFileLock(this.calendarPath, async () => {
+    return this.withContentLock(async () => {
       const calendar = await this.calendar()
       const week = getWeekForDate(calendar, input.weekDate)
       if (input.date < week.zeitraum.von || input.date > week.zeitraum.bis) {
@@ -449,15 +453,13 @@ export class ApplicationService {
       week.beitraege.push(post as never)
       calendar.meta.umfang.beitraege = calendar.wochen.reduce((sum, entry) => sum + entry.beitraege.length, 0)
       await writeJsonFile(this.calendarPath, calendar)
-      await withFileLock(join(this.outputRoot, ".writes", id), async () => {
-        await scaffoldPostById(calendar, id, this.outputRoot)
-      })
+      await scaffoldPostById(calendar, id, this.outputRoot)
       return this.getPost(id)
     })
   }
 
   async movePost(postId: string, input: { date: string; position?: number }) {
-    return withFileLock(this.calendarPath, async () => {
+    return this.withContentLock(async () => {
       const calendar = await this.calendar()
       await rescheduleReviewPost(calendar, postId, this.outputRoot, this.calendarPath, input)
       return this.getPost(postId)
@@ -466,7 +468,7 @@ export class ApplicationService {
 
   async deletePost(postId: string, confirm: boolean) {
     if (!confirm) throw invalidInput("Deleting a post requires confirm=true.")
-    return withFileLock(this.calendarPath, async () => {
+    return this.withContentLock(async () => {
       const calendar = await this.calendar()
       const post = getPostById(calendar, postId)
       const week = getWeekForDate(calendar, post.datum)
@@ -487,7 +489,7 @@ export class ApplicationService {
 
   async scaffoldPost(postId: string) {
     const calendar = await this.calendar()
-    return withFileLock(join(this.outputRoot, ".writes", postId), async () => {
+    return this.withContentLock(async () => {
       const result = await scaffoldPostById(calendar, postId, this.outputRoot)
       return { postId, outputRef: relative(this.outputRoot, result.outputPath), content: result.content }
     })
@@ -495,7 +497,7 @@ export class ApplicationService {
 
   async scaffoldWeek(date: string) {
     const calendar = await this.calendar()
-    return withFileLock(join(this.outputRoot, ".writes", `week-${date}`), async () => {
+    return this.withContentLock(async () => {
       const results = await scaffoldWeekByDate(calendar, date, this.outputRoot)
       return results.map((result) => ({ postId: result.content.id, outputRef: relative(this.outputRoot, result.outputPath), content: result.content }))
     })
@@ -504,7 +506,7 @@ export class ApplicationService {
   async generatePost(postId: string, options: { dryRun?: boolean; force?: boolean; model?: string; language?: string } = {}) {
     assertOutputRoot(this.outputRoot)
     const calendar = await this.calendar()
-    return withFileLock(join(this.outputRoot, ".writes", postId), async () => {
+    return this.withContentLock(async () => {
       if (options.force) {
         const post = getPostById(calendar, postId)
         await invalidatePublicationForChangedContent(this.outputRoot, post, "Inhalt wurde neu generiert.")
@@ -522,7 +524,7 @@ export class ApplicationService {
   async generateWeek(date: string, options: { dryRun?: boolean; force?: boolean; model?: string; language?: string } = {}) {
     assertOutputRoot(this.outputRoot)
     const calendar = await this.calendar()
-    return withFileLock(join(this.outputRoot, ".writes", `week-${date}`), async () =>
+    return this.withContentLock(async () =>
       generateContentForWeek(calendar, date, {
         dryRun: options.dryRun ?? false,
         force: options.force ?? false,
@@ -536,7 +538,7 @@ export class ApplicationService {
   async generateMonth(month: string, options: { dryRun?: boolean; force?: boolean; model?: string; language?: string } = {}) {
     assertOutputRoot(this.outputRoot)
     const calendar = await this.calendar()
-    return withFileLock(join(this.outputRoot, ".writes", `month-${month}`), async () =>
+    return this.withContentLock(async () =>
       generateContentForMonth(calendar, month, {
         dryRun: options.dryRun ?? false,
         force: options.force ?? false,
@@ -549,7 +551,7 @@ export class ApplicationService {
 
   async markGenerated(postId: string) {
     const calendar = await this.calendar()
-    return withFileLock(join(this.outputRoot, ".writes", postId), async () =>
+    return this.withContentLock(async () =>
       markContentAsGenerated(calendar, postId, this.outputRoot)
     )
   }
@@ -564,7 +566,7 @@ export class ApplicationService {
   }
 
   async updatePost(postId: string, patch: PostDraftPatch, expectedRevision?: string) {
-    return withFileLock(join(this.outputRoot, ".writes", postId), async () => {
+    return this.withContentLock(async () => {
       const calendar = await this.calendar()
       const post = getPostById(calendar, postId)
       const paths = getContentOutputPaths(this.outputRoot, post)
@@ -580,7 +582,7 @@ export class ApplicationService {
   }
 
   async updateBlog(postId: string, blog: unknown, channels: { social?: boolean; blog?: boolean } | undefined, expectedRevision?: string) {
-    return withFileLock(join(this.outputRoot, ".writes", postId), async () => {
+    return this.withContentLock(async () => {
       const calendar = await this.calendar()
       const post = getPostById(calendar, postId)
       const paths = getContentOutputPaths(this.outputRoot, post)
@@ -596,7 +598,7 @@ export class ApplicationService {
   }
 
   async saveContentJson(postId: string, document: unknown, expectedRevision?: string) {
-    return withFileLock(join(this.outputRoot, ".writes", postId), async () => {
+    return this.withContentLock(async () => {
       const calendar = await this.calendar()
       const post = getPostById(calendar, postId)
       const paths = getContentOutputPaths(this.outputRoot, post)
@@ -632,7 +634,7 @@ export class ApplicationService {
   }
 
   async deleteAsset(postId: string, assetPath: string, expectedRevision?: string) {
-    return withFileLock(join(this.outputRoot, ".writes", postId), async () => {
+    return this.withContentLock(async () => {
       const calendar = await this.calendar()
       const post = getPostById(calendar, postId)
       const paths = getContentOutputPaths(this.outputRoot, post)
@@ -691,7 +693,7 @@ export class ApplicationService {
         throw invalidInput("Uploaded image data is invalid.")
       }
     }
-    return withFileLock(join(this.outputRoot, ".writes", postId), async () => {
+    return this.withContentLock(async () => {
       const calendar = await this.calendar()
       const post = getPostById(calendar, postId)
       const paths = getContentOutputPaths(this.outputRoot, post)
@@ -787,7 +789,7 @@ export class ApplicationService {
 
   async runQaPost(postId: string) {
     const calendar = await this.calendar()
-    return withFileLock(join(this.outputRoot, ".writes", postId), async () =>
+    return this.withContentLock(async () =>
       runQaForPost(calendar, postId, this.outputRoot)
     )
   }
@@ -807,7 +809,7 @@ export class ApplicationService {
   }
 
   async approvePost(postId: string) {
-    return withFileLock(join(this.outputRoot, ".writes", postId), async () => {
+    return this.withContentLock(async () => {
       const calendar = await this.calendar()
       const content = await approveReviewPost(calendar, postId, this.outputRoot)
       const post = getPostById(calendar, postId)
@@ -818,7 +820,7 @@ export class ApplicationService {
   }
 
   async transitionPostStatus(postId: string, targetStatus: "in Arbeit" | "zur Prüfung" | "verworfen", reason?: string) {
-    return withFileLock(join(this.outputRoot, ".writes", postId), async () => {
+    return this.withContentLock(async () => {
       const calendar = await this.calendar()
       const post = getPostById(calendar, postId)
       const paths = getContentOutputPaths(this.outputRoot, post)
@@ -845,7 +847,7 @@ export class ApplicationService {
   /** Explicit, recorded override for QA failures; callers must hold approval authority. */
   async overrideApprovePost(postId: string, reason: string) {
     if (!reason.trim()) throw invalidInput("An explicit reason is required for a QA override.")
-    return withFileLock(join(this.outputRoot, ".writes", postId), async () => {
+    return this.withContentLock(async () => {
       const calendar = await this.calendar()
       const content = await approveReviewPost(calendar, postId, this.outputRoot, { force: true })
       const post = getPostById(calendar, postId)
@@ -865,7 +867,7 @@ export class ApplicationService {
 
   async revokeQaApproval(postId: string, reason: string) {
     if (!reason.trim()) throw invalidInput("A reason is required to revoke QA approval.")
-    return withFileLock(join(this.outputRoot, ".writes", postId), async () => {
+    return this.withContentLock(async () => {
       const calendar = await this.calendar()
       const post = getPostById(calendar, postId)
       const paths = getContentOutputPaths(this.outputRoot, post)
@@ -891,7 +893,7 @@ export class ApplicationService {
   }
 
   async approvePublication(postId: string, options: { platforms?: PublicationPlatform[]; force?: boolean; allowUpdate?: boolean } = {}) {
-    return withFileLock(join(this.outputRoot, ".writes", postId), async () => {
+    return this.withContentLock(async () => {
       const calendar = await this.calendar()
       const post = getPostById(calendar, postId)
       const paths = getContentOutputPaths(this.outputRoot, post)
@@ -942,7 +944,7 @@ export class ApplicationService {
 
   async revokePublication(postId: string, reason: string) {
     if (!reason.trim()) throw invalidInput("A reason is required to revoke publication approval.")
-    return withFileLock(join(this.outputRoot, ".writes", postId), async () => {
+    return this.withContentLock(async () => {
       const calendar = await this.calendar()
       const post = getPostById(calendar, postId)
       const paths = getContentOutputPaths(this.outputRoot, post)
