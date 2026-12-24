@@ -80,6 +80,50 @@ Jobs. Ein bereits veröffentlichter Artikel wird nur als ausdrücklich
 freigegebenes Update (`allowUpdate` bzw. erneute Freigabe über die UI/CLI)
 aktualisiert.
 
+### Eleventy-Profil
+
+Für das Profil `BLOG_PROFILE=eleventy` schreibt Influence Artikel im
+Eleventy-üblichen `index.md`-Layout mit den für ein bestehendes Blog
+erwarteten Frontmatter-Feldern (`title`, `summary`, `date`, `tags`,
+`source_id`, `source`, `cover`, `cover_alt`, `sources`, `submodule_skip`)
+und legt das Lead-/Cover-Medium neben der `index.md` im selben Artikelordner
+ab. `BLOG_CONTENT_DIR` und `BLOG_ASSETS_DIR` dürfen dabei identisch sein.
+Der Body-Markdown verweist mit relativem Dateinamen auf das Medium
+(`BLOG_ASSET_URL_TEMPLATE={{fileName}}`).
+
+Beispiel für eine solche Konfiguration (alle Werte bleiben Umgebungsvariablen):
+
+```dotenv
+BLOG_ENABLED=true
+BLOG_BASE_URL=https://example.org
+BLOG_GIT_REMOTE=git@github.com:owner/site.git
+BLOG_GIT_BRANCH=main
+BLOG_CONTENT_DIR=src/content/posts
+BLOG_ASSETS_DIR=src/content/posts
+BLOG_PROFILE=eleventy
+BLOG_POST_PATH_TEMPLATE={{slug}}/index.md
+BLOG_URL_TEMPLATE={{baseUrl}}/blog/{{slug}}/
+BLOG_ASSET_URL_TEMPLATE={{fileName}}
+BLOG_TRIGGER_MODE=git-webhook
+BLOG_VERIFY_MODE=manual
+BLOG_DEFAULT_AUTHOR=Redaktion
+PUBLICATION_DEFAULT_TIME_BLOG=08:00
+```
+
+Hinweise für das Eleventy-Profil:
+
+- `source_id` wird als `influence-blog-<content-id>` geschrieben, damit ein
+  bestehender Feed-Import sozialer Beiträge denselben Blog-Artikel nicht
+  überschreibt.
+- Cover/Bilder werden nur dann von einer bestehenden Eleventy-Pipeline
+  mitkopiert, wenn deren Template/Copy-Skript das vorgesehene `cover`-Feld
+  verarbeitet; zusätzliche Inline-Medien müssen vom Zielprojekt unterstützt
+  oder als Cover/Galerie abgebildet werden.
+- Ohne Status-API genügt zunächst `BLOG_VERIFY_MODE=manual`; für automatische
+  Verifikation kann das Ziel-Template einen Marker aus `influence_id` und
+  `influence_revision` ausgeben und `BLOG_VERIFY_MODE=live` mit
+  `BLOG_DEPLOY_MARKER_TEMPLATE` konfiguriert werden.
+
 ## Deterministisches Mapping
 
 `mapBlogArticle` erzeugt deterministische, repo-relative Dateien:

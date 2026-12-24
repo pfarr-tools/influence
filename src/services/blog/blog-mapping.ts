@@ -81,7 +81,7 @@ export async function mapBlogArticle(
   const files: BlogTargetFile[] = []
   const assetPaths: string[] = []
   const usedAssetNames = new Set<string>()
-  const mediaMappings = new Map<string, { repoPath: string; urlPath: string }>()
+  const mediaMappings = new Map<string, { repoPath: string; urlPath: string; fileName: string }>()
 
   for (const [index, media] of blog.media.entries()) {
     const sourcePath = media.path.replaceAll("\\", "/").trim()
@@ -114,9 +114,10 @@ export async function mapBlogArticle(
       relativePath,
       repoPath,
       assetsDir: config.assetsDir,
-      slug
+      slug,
+      fileName
     })
-    mediaMappings.set(sourcePath, { repoPath, urlPath })
+    mediaMappings.set(sourcePath, { repoPath, urlPath, fileName })
     assetPaths.push(repoPath)
     files.push({
       path: repoPath,
@@ -140,17 +141,26 @@ export async function mapBlogArticle(
     throw new BlogMappingError("Blog author is missing and no BLOG_DEFAULT_AUTHOR is configured.")
   }
 
-  const frontmatter = buildFrontmatter({
-    blog,
-    content,
-    config,
-    author,
-    revision,
-    date,
-    permalink,
-    assetPaths,
-    mediaMappings
-  })
+  const frontmatter = config.profile === "eleventy"
+    ? buildEleventyFrontmatter({
+        blog,
+        content,
+        config,
+        revision,
+        date,
+        mediaMappings
+      })
+    : buildFrontmatter({
+        blog,
+        content,
+        config,
+        author,
+        revision,
+        date,
+        permalink,
+        assetPaths,
+        mediaMappings
+      })
   const markdown = `${serializeFrontmatter(frontmatter)}\n${body.replace(/\s*$/, "")}\n`
   files.unshift({
     path: articlePath,
@@ -221,6 +231,56 @@ function renderAssetUrlTemplate(template: string, vars: Record<string, string>):
   return rendered
 }
 
+function buildEleventyFrontmatter(input: {
+  blog: NonNullable<ContentPackage["blog"]>
+  content: ContentPackage
+  config: BlogConfig
+  revision: string
+  date: string
+  mediaMappings: Map<string, { repoPath: string; urlPath: string; fileName: string }>
+}): Record<string, unknown> {
+  const { blog, content, config, revision, date, mediaMappings } = input
+  const targetMetadata = blog.site_metadata ?? {}
+  const leadMedia = blog.media.find((item) => item.role === "lead") ?? blog.media[0]
+  const mappedLead = leadMedia
+    ? mediaMappings.get(leadMedia.path.replaceAll("\\", "/").trim())
+    : undefined
+  const tagSet = new Set<string>(["post", "influence"])
+  for (const value of [...blog.tags, ...blog.categories]) {
+    const trimmed = value.trim()
+    if (trimmed) tagSet.add(trimmed)
+  }
+  const summary = blog.excerpt.trim() || content.editorial_core.main_message.trim() || blog.title.trim()
+  const frontmatter: Record<string, unknown> = {
+    title: blog.title.trim(),
+    summary,
+    date: `${date}T00:00:00.000Z`,
+    tags: [...tagSet],
+    source_id: `influence-blog-${content.id}`,
+    source: "influence-blog",
+    submodule_skip: true,
+    influence_id: content.id,
+    influence_revision: revision
+  }
+  if (mappedLead) {
+    frontmatter.cover = mappedLead.fileName
+    frontmatter.cover_alt = leadMedia?.alt_text.trim() ?? ""
+  }
+  if (blog.sources.length > 0) {
+    frontmatter.sources = blog.sources.map((source) => ({
+      title: source.title,
+      ...(source.url ? { url: source.url } : {}),
+      ...(source.note ? { note: source.note } : {})
+    }))
+  }
+  if (config.frontmatterLayout) frontmatter.layout = config.frontmatterLayout
+  for (const [key, value] of Object.entries(targetMetadata)) {
+    if (["title", "permalink", "source_id", "source", "influence_id", "influence_revision", "submodule_skip"].includes(key)) continue
+    frontmatter[key] = value
+  }
+  return frontmatter
+}
+
 function buildFrontmatter(input: {
   blog: NonNullable<ContentPackage["blog"]>
   content: ContentPackage
@@ -230,7 +290,7 @@ function buildFrontmatter(input: {
   date: string
   permalink: string
   assetPaths: string[]
-  mediaMappings: Map<string, { repoPath: string; urlPath: string }>
+  mediaMappings: Map<string, { repoPath: string; urlPath: string; fileName: string }>
 }): Record<string, unknown> {
   const { blog, content, config, author, revision, date, permalink, mediaMappings } = input
   const targetMetadata = blog.site_metadata ?? {}

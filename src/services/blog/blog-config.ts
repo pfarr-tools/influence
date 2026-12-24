@@ -69,19 +69,17 @@ export function loadBlogConfig(
   ) {
     throw new BlogConfigError("BLOG_GIT_BRANCH contains unsupported characters.")
   }
-  const contentDir = normalizeRelativeDir(required(environment.BLOG_CONTENT_DIR, "BLOG_CONTENT_DIR"), "BLOG_CONTENT_DIR")
-  const assetsDir = normalizeRelativeDir(required(environment.BLOG_ASSETS_DIR, "BLOG_ASSETS_DIR"), "BLOG_ASSETS_DIR")
-  if (contentDir === assetsDir) {
-    throw new BlogConfigError("BLOG_CONTENT_DIR and BLOG_ASSETS_DIR must be different directories.")
-  }
-
   const profile = (environment.BLOG_PROFILE?.trim() || "eleventy").toLowerCase()
   if (!/^[a-z0-9][a-z0-9_-]{0,40}$/.test(profile)) {
     throw new BlogConfigError("BLOG_PROFILE contains unsupported characters.")
   }
+  const contentDir = normalizeRelativeDir(required(environment.BLOG_CONTENT_DIR, "BLOG_CONTENT_DIR"), "BLOG_CONTENT_DIR")
+  const assetsDir = normalizeRelativeDir(required(environment.BLOG_ASSETS_DIR, "BLOG_ASSETS_DIR"), "BLOG_ASSETS_DIR")
 
-  const postPathTemplate = environment.BLOG_POST_PATH_TEMPLATE?.trim() || "{{year}}/{{slug}}.md"
-  const urlTemplate = environment.BLOG_URL_TEMPLATE?.trim() || "{{baseUrl}}/{{slug}}/"
+  const postPathTemplate = environment.BLOG_POST_PATH_TEMPLATE?.trim() ||
+    (profile === "eleventy" ? "{{slug}}/index.md" : "{{year}}/{{slug}}.md")
+  const urlTemplate = environment.BLOG_URL_TEMPLATE?.trim() ||
+    (profile === "eleventy" ? "{{baseUrl}}/blog/{{slug}}/" : "{{baseUrl}}/{{slug}}/")
   validateTemplate(postPathTemplate, "BLOG_POST_PATH_TEMPLATE")
   validateTemplate(urlTemplate, "BLOG_URL_TEMPLATE")
   if (!urlTemplate.startsWith("{{baseUrl}}")) {
@@ -110,10 +108,15 @@ export function loadBlogConfig(
   if (deployMarkerTemplate) validateTemplate(deployMarkerTemplate, "BLOG_DEPLOY_MARKER_TEMPLATE", ALLOWED_MARKER_TOKENS)
 
   const assetsUrlTemplateRaw = environment.BLOG_ASSET_URL_TEMPLATE?.trim()
-  const assetsUrlTemplate = assetsUrlTemplateRaw || `/${assetsDir}/{{relativePath}}`
+  const assetsUrlTemplate = assetsUrlTemplateRaw ||
+    (profile === "eleventy" ? "{{fileName}}" : `/${assetsDir}/{{relativePath}}`)
   validateTemplate(assetsUrlTemplate, "BLOG_ASSET_URL_TEMPLATE", ALLOWED_ASSET_URL_TOKENS)
-  if (!assetsUrlTemplate.startsWith("/") && !assetsUrlTemplate.startsWith("{{baseUrl}}")) {
-    throw new BlogConfigError("BLOG_ASSET_URL_TEMPLATE must start with '/' or '{{baseUrl}}'.")
+  if (
+    !assetsUrlTemplate.startsWith("/") &&
+    !assetsUrlTemplate.startsWith("{{baseUrl}}") &&
+    !assetsUrlTemplate.startsWith("{{fileName}}")
+  ) {
+    throw new BlogConfigError("BLOG_ASSET_URL_TEMPLATE must start with '/', '{{baseUrl}}' or '{{fileName}}'.")
   }
 
   const worktreeRoot = environment.BLOG_WORKTREE_ROOT?.trim() || undefined
@@ -161,7 +164,7 @@ export type BlogProfile = BlogConfig["profile"]
 
 const ALLOWED_PATH_TOKENS = new Set(["slug", "id", "year", "month", "day", "title"])
 const ALLOWED_URL_TOKENS = new Set(["baseUrl", "slug", "id", "year", "month", "day"])
-const ALLOWED_ASSET_URL_TOKENS = new Set(["baseUrl", "relativePath", "repoPath", "assetsDir", "slug"])
+const ALLOWED_ASSET_URL_TOKENS = new Set(["baseUrl", "relativePath", "repoPath", "assetsDir", "slug", "fileName"])
 const ALLOWED_MARKER_TOKENS = new Set(["articleId", "revision", "commitSha", "slug", "permalink"])
 
 function required(value: string | undefined, name: string): string {

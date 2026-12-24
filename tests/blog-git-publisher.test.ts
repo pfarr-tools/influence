@@ -92,6 +92,7 @@ describe("Git-backed blog publisher", () => {
       BLOG_BASE_URL: "https://site.example",
       BLOG_GIT_REMOTE: bare,
       BLOG_GIT_BRANCH: "main",
+      BLOG_PROFILE: "generic",
       BLOG_CONTENT_DIR: "src/posts",
       BLOG_ASSETS_DIR: "src/assets/blog",
       BLOG_POST_PATH_TEMPLATE: "{{year}}/{{slug}}.md",

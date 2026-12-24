@@ -96,6 +96,7 @@ describe("locking, revisions, approval binding, and blog mapping", () => {
       BLOG_BASE_URL: "https://site.example/",
       BLOG_GIT_REMOTE: "git@example.org:site.git",
       BLOG_GIT_BRANCH: "main",
+      BLOG_PROFILE: "generic",
       BLOG_CONTENT_DIR: "src/posts",
       BLOG_ASSETS_DIR: "src/assets/blog",
       BLOG_POST_PATH_TEMPLATE: "{{year}}/{{month}}/{{slug}}.md",
@@ -156,6 +157,69 @@ describe("locking, revisions, approval binding, and blog mapping", () => {
     const second = await mapBlogArticle(content, config, baseDir)
     expect(second.files.map((file) => [file.path, file.content.toString("base64")]))
       .toEqual(mapping.files.map((file) => [file.path, file.content.toString("base64")]))
+  })
+
+  it("maps articles to an Eleventy site contract with co-located media and required frontmatter", async () => {
+    const config = loadBlogConfig({
+      BLOG_ENABLED: "true",
+      BLOG_BASE_URL: "https://blog.example",
+      BLOG_GIT_REMOTE: "git@example.org:site.git",
+      BLOG_GIT_BRANCH: "main",
+      BLOG_CONTENT_DIR: "src/content/posts",
+      BLOG_ASSETS_DIR: "src/content/posts",
+      BLOG_PROFILE: "eleventy",
+      BLOG_POST_PATH_TEMPLATE: "{{slug}}/index.md",
+      BLOG_URL_TEMPLATE: "{{baseUrl}}/blog/{{slug}}/",
+      BLOG_ASSET_URL_TEMPLATE: "{{fileName}}"
+    })!
+    const content = contentPackageSchema.parse({
+      id: "post-0200",
+      status: "freigegeben",
+      needs_input: false,
+      source: { calendar_post_id: "post-0200", date: "2026-10-05", rubric: "Blog", liturgical_source: "" },
+      editorial_core: { title: "Herbst", main_message: "Kernbotschaft", audience: "Alle", tone: ["klar"], source_notes: [] },
+      platforms: {
+        facebook: { text: "", headline: "" },
+        instagram: { caption: "", carousel: [] },
+        mastodon: { text: "" },
+        bluesky: { text: "" },
+        story: { slides: [] },
+        reel: { hook: "", script: "", shots: [], duration_seconds: 0 }
+      },
+      visual: { concept: "", flux_prompt: "", negative_prompt: "text", formats: ["4:5"], alt_text: "" },
+      qa: { warnings: [], approved: true },
+      metadata: { model: "manual", generated_at: "2026-10-01T00:00:00Z", prompt_version: "manual", assets: ["assets/cover.webp"] },
+      channels: { social: false, blog: true },
+      blog: {
+        title: "Herbstgedanke",
+        slug: "herbstgedanke",
+        excerpt: "Kurzer Auszug",
+        body: "Text.\n\n![Cover](assets/cover.webp)",
+        author: "Redaktion",
+        publication_date: "2026-10-05",
+        tags: ["Gemeinde"],
+        media: [{ path: "assets/cover.webp", alt_text: "Herbstblatt", credit: "Foto", role: "lead" }],
+        sources: [{ title: "Quelle", url: "https://example.org" }]
+      }
+    })
+    await mkdir(join(tempDir, "assets"), { recursive: true })
+    await writeFile(join(tempDir, "assets/cover.webp"), "image")
+    const mapping = await mapBlogArticle(content, config, tempDir)
+    expect(mapping.articlePath).toBe("src/content/posts/herbstgedanke/index.md")
+    expect(mapping.permalink).toBe("https://blog.example/blog/herbstgedanke/")
+    expect(mapping.assetPaths).toEqual(["src/content/posts/herbstgedanke/cover.webp"])
+    const article = mapping.files.find((file) => file.role === "article")!.content.toString("utf8")
+    expect(article).toContain('title: "Herbstgedanke"')
+    expect(article).toContain('summary: "Kurzer Auszug"')
+    expect(article).toContain('date: "2026-10-05T00:00:00.000Z"')
+    expect(article).toContain('source_id: "influence-blog-post-0200"')
+    expect(article).toContain('source: "influence-blog"')
+    expect(article).toContain("submodule_skip: true")
+    expect(article).toContain('cover: "cover.webp"')
+    expect(article).toContain('cover_alt: "Herbstblatt"')
+    expect(article).toContain('influence_id: "post-0200"')
+    expect(article).toContain("![Cover](cover.webp)")
+    expect(article).not.toContain("permalink:")
   })
 
   it("rejects unsafe blog paths and runs blog-only QA without social checks", async () => {
