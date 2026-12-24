@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Passkey einrichten · Influence</title>
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f3f5f7; color: #17212b; }
+    main { box-sizing: border-box; width: min(92vw, 28rem); padding: 2rem; border-radius: 1rem; background: white; box-shadow: 0 1rem 3rem #17212b18; }
+    h1 { margin-top: 0; } p { color: #465564; }
+    button { width: 100%; padding: .8rem 1rem; border: 0; border-radius: .5rem; background: #145c9e; color: white; font: inherit; font-weight: 650; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: wait; } #status { min-height: 1.5em; margin-bottom: 0; }
+  </style>
+</head>
+<body data-mode="register">
+  <main>
+    <h1>Passkey für Influence einrichten</h1>
+    <p>Lege den Zugang für diese Anwendung mit deinem Gerät oder einem Passkey-Anbieter an. Es wird nur ein Passkey zugelassen.</p>
+    <button id="passkey" type="button">Passkey erstellen</button>
+    <p id="status" role="status" aria-live="polite">Die Einrichtung startet, sobald du die Schaltfläche auswählst.</p>
+  </main>
+  <script src="/auth/auth.js" defer></script>
+</body>
+</html>

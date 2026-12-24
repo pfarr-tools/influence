@@ -30,6 +30,8 @@
     "release:first": "standard-version --first-release"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@simplewebauthn/server": "14.1.0",
     "@vitejs/plugin-vue": "^6.0.8",
     "@vue/test-utils": "^2.4.11",
     "bootstrap": "^5.3.8",
