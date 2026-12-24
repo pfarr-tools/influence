@@ -29,7 +29,8 @@ services:
       - influence_production_runtime:/var/lib/influence
     ports:
       - "${INFLUENCE_REVIEW_PORT:-3040}:3040"
-    command: ["sleep", "infinity"]
+    restart: unless-stopped
+    command: ["node", "bin/influence.js", "review", "serve", "--host", "0.0.0.0", "--port", "3040"]
 
   worker:
     build:

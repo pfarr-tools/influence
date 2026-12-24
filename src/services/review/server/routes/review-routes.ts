@@ -875,7 +875,8 @@ async function getViteServer() {
         publicDir: resolve(process.cwd(), "public"),
         root: frontendRoot,
         server: {
-          middlewareMode: true
+          middlewareMode: true,
+          allowedHosts: true
         }
       })
     })()
