@@ -359,7 +359,11 @@ export const mcpToolByName = new Map(mcpTools.map((tool) => [tool.name, tool]))
 export function describeMcpTools(oauth: OAuthService) {
   return mcpTools.map((tool) => {
     const jsonSchema = toJsonSchema(tool.inputSchema)
-    const security = {
+    const standardSecurityScheme = {
+      type: "oauth2",
+      scopes: [...tool.scopes]
+    }
+    const securityDescriptor = {
       type: "oauth2",
       name: "InfluenceOAuth",
       resource: oauth.resourceUrl,
@@ -379,13 +383,12 @@ export function describeMcpTools(oauth: OAuthService) {
         idempotentHint: tool.annotations.idempotentHint,
         openWorldHint: tool.annotations.openWorldHint
       },
-      securitySchemes: [security],
+      securitySchemes: [standardSecurityScheme],
       _meta: {
         "influence/family": tool.family,
         "influence/requiredScopes": tool.scopes,
-        "influence/securitySchemes": [security],
-        "mcp/securitySchemes": [security],
-        securitySchemes: [security]
+        "influence/securityDescriptor": securityDescriptor,
+        securitySchemes: [standardSecurityScheme]
       }
     }
   })

@@ -87,7 +87,11 @@ automatisch:
   HTTPS-Metadaten-URL als `client_id` verwendet.
 
 Ein fester ChatGPT-Callback wird nicht vorausgesetzt: registrierte bzw. im
-CIMD-Dokument genannte Redirect-URIs werden exakt geprüft. Wenn du die
+CIMD-Dokument genannte Redirect-URIs werden exakt geprüft. Für die
+CIMD-Übergangsphase (SEP-3149) wertet Influence sowohl
+`token_endpoint_auth_methods_supported` als auch die alte singuläre Präferenz
+`token_endpoint_auth_method` aus und akzeptiert die Schnittmenge mit den
+unterstützten Methoden (für CIMD `none`). Wenn du die
 erlaubten Redirect-Origins einschränken willst, setze
 `MCP_ALLOWED_REDIRECT_ORIGINS`; Test-Clients mit `http://localhost` werden
 nur akzeptiert, wenn `MCP_ALLOW_PRIVATE_METADATA_URLS=true` ausschließlich in

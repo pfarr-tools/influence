@@ -340,8 +340,8 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
     expect(tools.length).toBeGreaterThan(60)
     const savePlan = tools.find((tool) => tool.name === "save_plan")!
     expect(savePlan._meta["influence/requiredScopes"]).toEqual(["influence.content.write"])
-    expect(savePlan._meta["influence/securitySchemes"][0].resource).toBe(`${base}/mcp`)
-    expect((savePlan.securitySchemes ?? savePlan._meta["influence/securitySchemes"])[0].resource).toBe(`${base}/mcp`)
+    expect(savePlan._meta["influence/securityDescriptor"].resource).toBe(`${base}/mcp`)
+    expect(savePlan._meta.securitySchemes[0]).toEqual({ type: "oauth2", scopes: ["influence.content.write"] })
     expect(savePlan.annotations.readOnlyHint).toBe(false)
     expect(savePlan.inputSchema.type).toBe("object")
     expect(tools.find((tool) => tool.name === "get_post")!.annotations.readOnlyHint).toBe(true)
@@ -458,6 +458,27 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
     const client = await service.resolveClient(metadataUrl)
     expect(client?.client_name).toBe("CIMD Client")
     expect(client?.registration_type).toBe("cimd")
+
+    // OpenAI/ChatGPT SEP-3149 transition metadata: plural supported methods plus legacy private_key_jwt preference.
+    const chatGptMetadataUrl = "https://127.0.0.1/chatgpt-client.json"
+    const chatGptFetch = (async () => new Response(JSON.stringify({
+      client_id: chatGptMetadataUrl,
+      client_name: "ChatGPT",
+      redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+      token_endpoint_auth_methods_supported: ["none", "private_key_jwt"],
+      token_endpoint_auth_method: "private_key_jwt"
+    }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch
+    const chatGptService = new OAuthService({
+      stateDir: join(tempDir, "cimd-state-chatgpt"),
+      baseUrl: base,
+      ownerPassword: "owner-secret",
+      allowCimd: true,
+      allowPrivateMetadataUrls: true,
+      fetchImpl: chatGptFetch
+    })
+    const chatGptClient = await chatGptService.resolveClient(chatGptMetadataUrl)
+    expect(chatGptClient?.token_endpoint_auth_method).toBe("none")
+    expect(chatGptClient?.client_name).toBe("ChatGPT")
 
     const strictService = new OAuthService({
       stateDir: join(tempDir, "cimd-state-strict"),

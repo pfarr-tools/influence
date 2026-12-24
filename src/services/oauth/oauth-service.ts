@@ -312,8 +312,34 @@ export class OAuthService {
         }
       }
     }
-    const authMethod = typeof metadata.token_endpoint_auth_method === "string" ? metadata.token_endpoint_auth_method : "none"
-    if (authMethod !== "none") {
+    // SEP-3149 / OpenAI CIMD transition: clients may publish a plural
+    // token_endpoint_auth_methods_supported array plus a legacy singular
+    // preference. Select a method from the intersection with what this
+    // authorization server supports for CIMD clients (public client "none").
+    const supportedCimdMethods = new Set(["none"])
+    const declaredMethods = Array.isArray(metadata.token_endpoint_auth_methods_supported)
+      ? metadata.token_endpoint_auth_methods_supported.filter((value): value is string => typeof value === "string")
+      : []
+    const singularPreference = typeof metadata.token_endpoint_auth_method === "string"
+      ? metadata.token_endpoint_auth_method
+      : undefined
+    const offeredMethods = declaredMethods.length > 0
+      ? [...new Set(declaredMethods)]
+      : singularPreference
+        ? [singularPreference]
+        : ["none"]
+    const intersection = offeredMethods.filter((method) => supportedCimdMethods.has(method))
+    if (intersection.length === 0) {
+      const offered = offeredMethods.join(", ") || "none"
+      throw new OAuthError(
+        "invalid_client",
+        `CIMD client does not offer a supported token endpoint auth method (offered: ${offered}; supported: none).`
+      )
+    }
+    const selectedAuthMethod = singularPreference && intersection.includes(singularPreference)
+      ? singularPreference
+      : intersection[0]
+    if (selectedAuthMethod !== "none") {
       throw new OAuthError("invalid_client", "CIMD clients must use token_endpoint_auth_method 'none'.")
     }
     const record: OAuthClientRecord = {
