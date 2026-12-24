@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { readFile } from "node:fs/promises"
 import { resolve } from "node:path"
+import { tmpdir } from "node:os"
 import { URL } from "node:url"
 
 import type { Calendar } from "../../../../domain/calendar.js"
@@ -870,6 +871,7 @@ async function getViteServer() {
 
       return createServer({
         appType: "spa",
+        cacheDir: process.env.VITE_CACHE_DIR?.trim() || resolve(tmpdir(), "influence-vite-cache"),
         configFile: false,
         plugins: [vuePlugin()],
         publicDir: resolve(process.cwd(), "public"),
