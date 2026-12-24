@@ -108,8 +108,11 @@ Browser zur Consent-Seite zurück, die die signierte Passkey-Sitzung prüft und
 die angefragten Scopes anzeigt. Die Freigabe ist nur mit gültiger
 Passkey-Sitzung möglich; eine Registrierung bei ChatGPT oder einem
 Drittanbieter gewährt allein keinen Zugriff auf Influence-Inhalte. Zum Schutz
-gegen CSRF sind Herkunft, exakte Redirect-URI, PKCE (S256), `state` und `iss`
-sowie Audience/Resource (RFC 8707) verpflichtend.
+gegen CSRF sind ein an die exakte Authorization-Anfrage gebundenes
+HMAC-Consent-Token, die Passkey-Sitzung, exakte Redirect-URI, PKCE (S256),
+`state` und `iss` sowie Audience/Resource (RFC 8707) verpflichtend. Der
+`WWW-Authenticate`-Challenge auf `/mcp` fordert standardmäßig alle
+unterstützten Scopes an.
 
 ### Scope-Modell
 

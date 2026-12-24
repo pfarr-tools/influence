@@ -12,7 +12,7 @@ import {
 import { DomainError, redactMessage, toDomainError } from "../app/errors.js"
 import type { AuditLog } from "../audit/audit-log.js"
 import type { OperationManager } from "../app/operation-manager.js"
-import { OAuthError } from "../oauth/oauth-service.js"
+import { OAuthError, influenceScopes } from "../oauth/oauth-service.js"
 import type { OAuthService } from "../oauth/oauth-service.js"
 import {
   executeMcpTool,
@@ -75,7 +75,7 @@ export class McpHttpService {
 
     const authHeader = request.headers.authorization
     if (!authHeader || !/^Bearer\s+/i.test(authHeader)) {
-      sendBearerChallenge(response, this.runtime.oauth, undefined, "influence.read")
+      sendBearerChallenge(response, this.runtime.oauth, undefined, influenceScopes.join(" "))
       return true
     }
     const token = authHeader.replace(/^Bearer\s+/i, "").trim()
@@ -84,7 +84,7 @@ export class McpHttpService {
       verified = await this.runtime.oauth.verifyAccessToken(token)
     } catch (error) {
       const description = error instanceof OAuthError ? error.description : "Invalid access token."
-      sendBearerChallenge(response, this.runtime.oauth, { error: "invalid_token", description })
+      sendBearerChallenge(response, this.runtime.oauth, { error: "invalid_token", description }, influenceScopes.join(" "))
       return true
     }
 

@@ -131,7 +131,10 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
     expect(html).toContain("ChatGPT Test")
     expect(html).not.toContain("owner_password")
     expect(html).not.toContain("type=\"password\"")
+    const consentToken = html.match(/name="consent_token" value="([^"]+)"/)?.[1]
+    expect(consentToken).toBeTruthy()
     const form = new URLSearchParams(params)
+    form.set("consent_token", consentToken!)
     form.set("decision", "approve")
     const postResponse = await fetch(`${base}/oauth/authorize`, {
       method: "POST",
@@ -212,6 +215,30 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
     })
     expect(postWithoutSession.status).toBe(302)
     expect(postWithoutSession.headers.get("location")).toContain("/auth/login?next=")
+    const cookie = passkeyCookie(passkeySecret)
+    const get = await fetch(`${base}/oauth/authorize?${params}`, { headers: { cookie } })
+    const html = await get.text()
+    const tokenMatch = html.match(/name="consent_token" value="([^"]+)"/)
+    expect(tokenMatch).toBeTruthy()
+    const token = tokenMatch?.[1] ?? ""
+    const missingToken = new URLSearchParams(params)
+    missingToken.set("decision", "approve")
+    const rejected = await fetch(`${base}/oauth/authorize`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie, origin: "https://chatgpt.example" },
+      body: missingToken
+    })
+    expect(rejected.status).toBe(403)
+    expect(await rejected.text()).toContain("consent token")
+    const tamperedForm = new URLSearchParams(params)
+    tamperedForm.set("consent_token", `${token}tampered`)
+    tamperedForm.set("decision", "approve")
+    const rejectedTampered = await fetch(`${base}/oauth/authorize`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie },
+      body: tamperedForm
+    })
+    expect(rejectedTampered.status).toBe(403)
   })
 
   it("publishes RFC 9728 and RFC 8414 metadata and challenges missing/invalid tokens", async () => {
@@ -241,6 +268,7 @@ describe("OAuth 2.1 + MCP Streamable HTTP", () => {
     expect(missing.status).toBe(401)
     const challenge = missing.headers.get("www-authenticate") ?? ""
     expect(challenge).toContain(`resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`)
+    expect(challenge).toContain("scope=\"influence.read influence.content.write influence.media.write influence.approve influence.publish influence.destructive\"")
 
     const invalid = await fetch(`${base}/mcp`, {
       method: "POST",

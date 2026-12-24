@@ -50,7 +50,8 @@ export async function handleOAuthHttpRequest(
         redirectToPasskeyLogin(response, `${url.pathname}${url.search}`)
         return true
       }
-      sendHtml(response, 200, renderConsentPage(params, requestInfo.client.client_name, requestInfo.scopes))
+      const consentToken = service.createConsentToken(params)
+      sendHtml(response, 200, renderConsentPage(params, requestInfo.client.client_name, requestInfo.scopes, consentToken))
     } catch (error) {
       sendAuthorizeErrorHtml(response, error)
     }
@@ -65,14 +66,13 @@ export async function handleOAuthHttpRequest(
         const value = body.get(key)
         if (value !== null) params.set(key, value)
       }
-      const origin = requestHeader(request, "origin")
-      if (origin && origin !== service.issuer) {
-        throw new OAuthError("invalid_request", "Origin does not match the authorization server.", 403)
-      }
       const cookie = requestHeader(request, "cookie")
       if (!service.isOwnerSessionValid(cookie)) {
         redirectToPasskeyLogin(response, `/oauth/authorize?${params.toString()}`)
         return true
+      }
+      if (!service.verifyConsentToken(params, body.get("consent_token") ?? undefined)) {
+        throw new OAuthError("invalid_request", "Invalid or missing OAuth consent token.", 403)
       }
       const decision = body.get("decision") === "approve"
       const redirect = await service.authorize(params, cookie, decision)
@@ -136,14 +136,17 @@ export async function handleOAuthHttpRequest(
 function renderConsentPage(
   params: URLSearchParams,
   clientName: string,
-  scopes: InfluenceScope[]
+  scopes: InfluenceScope[],
+  consentToken: string
 ): string {
-  const hidden = ["response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state", "scope", "resource"]
-    .map((key) => {
-      const value = params.get(key)
-      return value === null ? "" : `<input type="hidden" name="${escapeHtml(key)}" value="${escapeHtml(value)}">`
-    })
-    .join("\n")
+  const hidden = [
+    ...["response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state", "scope", "resource"]
+      .map((key) => {
+        const value = params.get(key)
+        return value === null ? "" : `<input type="hidden" name="${escapeHtml(key)}" value="${escapeHtml(value)}">`
+      }),
+    `<input type="hidden" name="consent_token" value="${escapeHtml(consentToken)}">`
+  ].join("\n")
   const scopeItems = scopes
     .map((scope) => `<li><strong>${escapeHtml(scope)}</strong><span>${escapeHtml(scopeDescriptions[scope] ?? "")}</span></li>`)
     .join("\n")

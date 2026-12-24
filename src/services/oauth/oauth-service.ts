@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
@@ -405,6 +405,21 @@ export class OAuthService {
     return verifyPasskeySessionCookie(cookieHeader, this.passkeySessionSecret, this.now().getTime()).valid
   }
 
+  /** Short-lived HMAC token binding the consent form to the exact authorization request. */
+  createConsentToken(params: URLSearchParams): string {
+    return createHmac("sha256", this.passkeySessionSecret)
+      .update(canonicalAuthorizationParams(params))
+      .digest("base64url")
+  }
+
+  verifyConsentToken(params: URLSearchParams, token: string | undefined): boolean {
+    if (!token) return false
+    const expected = this.createConsentToken(params)
+    const expectedDigest = createHash("sha256").update(expected).digest()
+    const providedDigest = createHash("sha256").update(token).digest()
+    return timingSafeEqual(expectedDigest, providedDigest)
+  }
+
   async authorize(params: URLSearchParams, sessionCookie: string | undefined, approve: boolean): Promise<string> {
     if (!this.isOwnerSessionValid(sessionCookie)) {
       throw new OAuthError("login_required", "Owner passkey authentication is required.", 401)
@@ -725,6 +740,13 @@ export class OAuthService {
       }
     })
   }
+}
+
+function canonicalAuthorizationParams(params: URLSearchParams): string {
+  const keys = ["response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state", "scope", "resource"]
+  return keys
+    .map((key) => `${key}=${params.get(key) ?? ""}`)
+    .join("&")
 }
 
 function cleanupState(state: OAuthState, nowMs: number): void {
