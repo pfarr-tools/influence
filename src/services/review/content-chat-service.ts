@@ -13,6 +13,7 @@ import { CalendarValidationError } from "../calendar/errors.js"
 import { contentPackageSchema } from "../content/content-schema.js"
 import {
   getContentOutputPaths,
+  invalidatePublicationForChangedContent,
   pathExists,
   readContentPackage,
   readJsonFile,
@@ -425,6 +426,14 @@ export async function applyContentChatRevision(
   }
 
   await applyRevisionToSource(session, latestRevision.validatedJson)
+  if (session.contextType === "post") {
+    const revised = latestRevision.validatedJson as { source?: { date?: string } } | null
+    await invalidatePublicationForChangedContent(
+      dependencies.runtimeConfig.outputDir,
+      { id: session.contextRef, datum: revised?.source?.date ?? "" },
+      "Chat-Revision wurde übernommen."
+    )
+  }
 
   const now = dependencies.now ?? (() => new Date())
   const appliedAt = now().toISOString()

@@ -5,6 +5,7 @@ import type { Calendar, CalendarPost } from "../../domain/calendar.js"
 import type { ContentPackage } from "../../domain/content.js"
 import { pathExists, readContentPackage, readJsonFile } from "../content/content-storage.js"
 import type { PublicationJob } from "./types.js"
+import { buildSignedAssetHref } from "../review/server/security/http-security.js"
 
 export interface PublishedFeed {
   version: 1
@@ -75,7 +76,14 @@ export async function buildPublishedFeed(
 }
 
 function isExcludedFromPublishedFeed(post: CalendarPost, content: ContentPackage): boolean {
-  return content.source.rubric === "Tageslosungen" ||
+  if (content.channels?.social === false) return true
+  const isBlogOnly = Boolean(content.blog) &&
+    !content.platforms.facebook.text.trim() &&
+    !content.platforms.instagram.caption.trim() &&
+    !content.platforms.mastodon.text.trim() &&
+    !content.platforms.bluesky?.text?.trim()
+  return isBlogOnly ||
+    content.source.rubric === "Tageslosungen" ||
     content.source.rubric === "Grundrechte" ||
     content.source.rubric === "Kirchenjahr" ||
     content.source.rubric === "Morgengebet" ||
@@ -183,5 +191,5 @@ function buildAssetUrl(
   const base = publicBaseUrl.trim().replace(/\/+$/, "")
   const relativePath = relative(outputRoot, join(outputRoot, post.datum, post.id, assetPath))
   const encodedPath = relativePath.split("/").map(encodeURIComponent).join("/")
-  return `${base}/files/${encodedPath}`
+  return `${base}${buildSignedAssetHref(`/files/${encodedPath}`, process.env.ASSET_URL_SECRET)}`
 }

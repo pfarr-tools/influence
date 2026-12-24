@@ -1,3 +1,4 @@
+import { buildSignedAssetHref } from "../review/server/security/http-security.js"
 import type { PublicationAdapter, PublicationPayload, PublicationResult } from "./types.js"
 import { MetaTokenRefreshService } from "./meta-token-refresh.js"
 import { TokenStore } from "./token-store.js"
@@ -103,7 +104,8 @@ export class InstagramPostPublicationAdapter implements PublicationAdapter {
 
   protected publicAssetUrl(assetPath: string, contentDate: string, postId: string): string {
     const relativeAssetPath = assetPath.split("\\").join("/").split("/").at(-1) ?? assetPath
-    return `${this.config.publicBaseUrl.replace(/\/+$/, "")}/files/${[contentDate, postId, relativeAssetPath].map(encodeURIComponent).join("/")}`
+    const href = `/files/${[contentDate, postId, relativeAssetPath].map(encodeURIComponent).join("/")}`
+    return `${this.config.publicBaseUrl.replace(/\/+$/, "")}${buildSignedAssetHref(href, process.env.ASSET_URL_SECRET)}`
   }
 
   private async createContainer(parameters: Record<string, string>): Promise<InstagramContainer> {

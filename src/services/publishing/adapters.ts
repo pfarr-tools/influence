@@ -6,7 +6,9 @@ import { createBlueskyAdapter } from "./bluesky-adapter.js"
 import { FacebookPagePublicationAdapter } from "./facebook-adapter.js"
 import { createLinkedInAdapter } from "./linkedin-adapter.js"
 import { MetaTokenRefreshService } from "./meta-token-refresh.js"
+import { dirname, join, resolve } from "node:path"
 import { defaultTokenStorePath, TokenStore } from "./token-store.js"
+import { createBlogPublicationAdapter } from "./blog-adapter.js"
 
 /** Adapter used by dry-runs and tests; it records no external side effects. */
 export class DryRunPublicationAdapter implements PublicationAdapter {
@@ -80,5 +82,9 @@ export function createConfiguredAdapters(environment: Record<string, string | un
       language: environment.MASTODON_LANGUAGE?.trim() || "de"
     }))
   }
+  const tokenStorePath = environment.TOKEN_STORE_PATH?.trim() || defaultTokenStorePath
+  const stateDir = environment.INFLUENCE_STATE_DIR?.trim() || dirname(resolve(tokenStorePath))
+  const blog = createBlogPublicationAdapter(environment, stateDir, environment.OUTPUT_DIR?.trim() || "content")
+  if (blog) adapters.set("blog", blog)
   return adapters
 }

@@ -1,3 +1,4 @@
+import { buildSignedAssetHref } from "../review/server/security/http-security.js"
 import { randomUUID } from "node:crypto"
 
 import type { PublicationAdapter, PublicationPayload, PublicationResult } from "./types.js"
@@ -114,7 +115,8 @@ export class FacebookPagePublicationAdapter implements PublicationAdapter {
 
   private publicAssetUrl(assetPath: string, contentDate: string, postId: string): string {
     const relativeAssetPath = assetPath.split("\\").join("/").split("/").at(-1) ?? assetPath
-    return `${this.config.publicBaseUrl.replace(/\/+$/, "")}/files/${[contentDate, postId, relativeAssetPath].map(encodeURIComponent).join("/")}`
+    const href = `/files/${[contentDate, postId, relativeAssetPath].map(encodeURIComponent).join("/")}`
+    return `${this.config.publicBaseUrl.replace(/\/+$/, "")}${buildSignedAssetHref(href, process.env.ASSET_URL_SECRET)}`
   }
 }
 
