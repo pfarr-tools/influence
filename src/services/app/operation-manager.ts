@@ -100,32 +100,36 @@ export class OperationManager {
           id,
           signal: controller.signal,
           progress: async (progress) => {
-            await this.update(id, { progress })
+            await this.update(id, { progress }).catch(() => undefined)
           },
           throwIfCancelled: () => {
             if (controller.signal.aborted) throw new OperationCancelledError()
           }
         })
-        await this.finish(id, { status: "succeeded", result: sanitizeOperationResult(result) })
+        if (controller.signal.aborted) {
+          await this.finish(id, { status: "cancelled" }).catch(() => undefined)
+        } else {
+          await this.finish(id, { status: "succeeded", result: sanitizeOperationResult(result) }).catch(() => undefined)
+        }
       } catch (error) {
         if (controller.signal.aborted || error instanceof OperationCancelledError) {
-          await this.finish(id, { status: "cancelled" })
+          await this.finish(id, { status: "cancelled" }).catch(() => undefined)
         } else {
           const message = redactMessage(error instanceof Error ? error.message : String(error))
-          await this.finish(id, { status: "failed", error: message })
+          await this.finish(id, { status: "failed", error: message }).catch(() => undefined)
         }
       } finally {
         this.controllers.delete(id)
         await this.mutate((operations) => {
           if (operations[id]) delete operations[id].cancelRequested
-        })
+        }).catch(() => undefined)
       }
     })()
 
     return (await this.get(id)) ?? record
   }
 
-  async cancel(id: string, principal?: string): Promise<OperationRecord> {
+  async cancel(id: string, _principal?: string): Promise<OperationRecord> {
     const record = await this.get(id)
     if (!record) throw new DomainError("not_found", `Operation "${id}" not found.`)
     if (["succeeded", "failed", "cancelled"].includes(record.status)) return record

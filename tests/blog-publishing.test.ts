@@ -152,7 +152,7 @@ describe("blog scheduling and publication workflow through ApplicationService", 
     const { postId } = await createApprovedBlogPost("Herbstbericht", "herbstbericht")
     const preview = await app.previewPublication(postId, "blog")
     expect(preview.dryRun).toBe(true)
-    expect((preview.blog as any).articlePath).toBe("src/posts/2026/herbstbericht.md")
+    expect((preview.blog as { articlePath?: string }).articlePath).toBe("src/posts/2026/herbstbericht.md")
     expect((await git(tempDir, ["--git-dir", bare, "rev-list", "--count", "main"])).trim()).toBe("1")
 
     const approval = await app.approvePublication(postId, { platforms: ["blog"] })

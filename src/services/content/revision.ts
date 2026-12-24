@@ -64,20 +64,13 @@ export function sortJsonValue(value: unknown): unknown {
 }
 
 function revisionMaterial(content: ContentPackage): unknown {
-  const {
-    status: _status,
-    qa: _qa,
-    metadata: metadata,
-    ...rest
-  } = content as ContentPackage & Record<string, unknown>
-  const {
-    generated_at: _generatedAt,
-    model: _model,
-    prompt_version: _promptVersion,
-    ...metadataRest
-  } = metadata
-  return {
-    ...rest,
-    metadata: metadataRest
-  }
+  const copy = structuredClone(content) as unknown as Record<string, unknown>
+  delete copy.status
+  delete copy.qa
+  const metadata = { ...(copy.metadata as Record<string, unknown>) }
+  delete metadata.generated_at
+  delete metadata.model
+  delete metadata.prompt_version
+  copy.metadata = metadata
+  return copy
 }

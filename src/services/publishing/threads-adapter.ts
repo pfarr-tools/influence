@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto"
 
 import type { PublicationAdapter, PublicationPayload, PublicationPlatform, PublicationResult } from "./types.js"
 import { limitSocialText } from "./text-utils.js"
-import { MetaTokenRefreshService } from "./meta-token-refresh.js"
+import type { MetaTokenRefreshService } from "./meta-token-refresh.js"
 import { defaultTokenStorePath, TokenStore } from "./token-store.js"
 
 const defaultGraphApiBaseUrl = "https://graph.threads.net"
@@ -69,7 +69,7 @@ export class ThreadsPublicationAdapter implements PublicationAdapter {
 
     const children: string[] = []
     if (assetPaths.length > 1) {
-      for (const [index, assetPath] of assetPaths.entries()) {
+      for (const assetPath of assetPaths) {
         const child = await this.createContainer({
           media_type: "IMAGE",
           image_url: this.publicAssetUrl(assetPath, payload.job.contentDate, payload.job.postId)

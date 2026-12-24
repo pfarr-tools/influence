@@ -5,9 +5,27 @@ import tsParser from "@typescript-eslint/parser";
 
 export default [
   {
-    ignores: ["content/**", "node_modules/**", "dist/**", "coverage/**"]
+    ignores: ["content/**", "node_modules/**", "**/dist/**", "coverage/**"]
   },
   js.configs.recommended,
+  {
+    files: ["**/*.js", "**/*.mjs"],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+        ...globals.browser
+      }
+    }
+  },
+  {
+    files: ["tests/**/*.ts"],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+        ...globals.browser
+      }
+    }
+  },
   {
     files: ["**/*.ts"],
     languageOptions: {

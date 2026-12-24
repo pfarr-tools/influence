@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -53,7 +54,7 @@ describe("OperationManager", () => {
 
   it("marks interrupted queued/running operations failed after restart", async () => {
     const manager = new OperationManager(tempDir)
-    const record = await manager.start("will_interrupt", async (context) => {
+    const record = await manager.start("will_interrupt", async () => {
       await new Promise((resolve) => setTimeout(resolve, 10_000))
       return { ok: true }
     })

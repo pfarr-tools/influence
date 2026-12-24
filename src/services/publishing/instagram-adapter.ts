@@ -1,7 +1,7 @@
 import { buildSignedAssetHref } from "../review/server/security/http-security.js"
 import type { PublicationAdapter, PublicationPayload, PublicationResult } from "./types.js"
-import { MetaTokenRefreshService } from "./meta-token-refresh.js"
-import { TokenStore } from "./token-store.js"
+import type { MetaTokenRefreshService } from "./meta-token-refresh.js"
+import type { TokenStore } from "./token-store.js"
 
 const defaultGraphApiBaseUrl = "https://graph.instagram.com"
 const defaultGraphApiVersion = "v23.0"

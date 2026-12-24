@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 
-import { OAuthError, OAuthService, influenceScopes, scopeDescriptions, type InfluenceScope } from "./oauth-service.js"
+import { OAuthError, influenceScopes, scopeDescriptions, type InfluenceScope } from "./oauth-service.js"
+import type { OAuthService } from "./oauth-service.js"
 
 const maxBodyBytes = 64 * 1024
 

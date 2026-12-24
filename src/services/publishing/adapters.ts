@@ -6,7 +6,7 @@ import { createBlueskyAdapter } from "./bluesky-adapter.js"
 import { FacebookPagePublicationAdapter } from "./facebook-adapter.js"
 import { createLinkedInAdapter } from "./linkedin-adapter.js"
 import { MetaTokenRefreshService } from "./meta-token-refresh.js"
-import { dirname, join, resolve } from "node:path"
+import { dirname, resolve } from "node:path"
 import { defaultTokenStorePath, TokenStore } from "./token-store.js"
 import { createBlogPublicationAdapter } from "./blog-adapter.js"
 

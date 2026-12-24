@@ -69,7 +69,7 @@ export class MetaTokenRefreshService {
         : await refreshInstagramToken(record, this.config, this.fetchImpl, now)
       await this.store.save(refreshed)
       return refreshed
-    } catch (error) {
+    } catch {
       if (Date.parse(record.expiresAt) > now.getTime()) return record
       throw new Error(`${record.provider}: Token abgelaufen oder ungültig; bitte über den OAuth-Dialog erneut verbinden.`)
     }

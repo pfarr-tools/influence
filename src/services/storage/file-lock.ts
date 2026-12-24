@@ -44,7 +44,7 @@ export async function withFileLock<T>(
         "utf8"
       )
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
+      const code = (error as { code?: string }).code
       if (code !== "EEXIST") throw error
       await removeStaleLock(lockPath, staleAfterMs)
       if (Date.now() - startedAt >= timeoutMs) {

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto"
-import { readdir, readFile } from "node:fs/promises"
+import { readdir } from "node:fs/promises"
 import { join, relative, resolve } from "node:path"
 
 import sharp from "sharp"
@@ -8,7 +8,6 @@ import type { RuntimeConfig } from "../../config/runtime-config.js"
 import type { Calendar, CalendarPost } from "../../domain/calendar.js"
 import type { ContentPackage } from "../../domain/content.js"
 import { getPostsForMonth, getPostById, getWeekForDate, loadCalendarFromFile } from "../calendar/calendar-service.js"
-import { CalendarValidationError } from "../calendar/errors.js"
 import { calendarSchema } from "../calendar/calendar-schema.js"
 import { generateContentForMonth, generateContentForPost, generateContentForWeek, type ContentGeneratorDependencies } from "../content/content-generator.js"
 import { markContentAsGenerated } from "../content/content-manual.js"
@@ -623,7 +622,6 @@ export class ApplicationService {
   async exportPost(postId: string) {
     const calendar = await this.calendar()
     const result = await exportReviewPost(calendar, postId, this.outputRoot)
-    const post = getPostById(calendar, postId)
     return {
       postId,
       fileName: result.fileName,
@@ -1368,6 +1366,7 @@ function decodeBase64Input(value: string, maxBytes: number): Buffer {
 }
 
 function safeFileName(value: string): string {
+  // eslint-disable-next-line no-control-regex
   const cleaned = value.replace(/[\\/]/g, "_").replace(/[\u0000-\u001f]/g, "").slice(0, 180)
   return cleaned || `upload-${randomBytes(4).toString("hex")}`
 }

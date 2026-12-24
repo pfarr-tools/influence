@@ -1350,6 +1350,7 @@ blogCommand
   .option("--blog <boolean>", "Enable blog channel (true/false)", parseBooleanOption)
   .option("--expected-revision <hash>", "Reject stale edits unless semantic content revision matches")
   .description("Update blog fields/frontmatter and reset approval; never publishes")
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   .action(async (options: Record<string, any>) => {
     try {
       const app = createApplicationService(runtimeConfig)
@@ -1450,6 +1451,7 @@ contentCommand
   .option("--reel-index <index>", "1-based reel shot index", parseIntegerOption)
   .option("--expected-revision <hash>", "Expected content revision")
   .description("Upload/replace a validated post asset")
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   .action(async (options: Record<string, any>) => {
     try {
       const app = createApplicationService(runtimeConfig)

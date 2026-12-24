@@ -1,9 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import { withFileLock } from "../storage/file-lock.js"
-import { assertSafeHttpUrl, fetchSafeMetadata, validateRedirectUri } from "./url-safety.js"
+import { fetchSafeMetadata, validateRedirectUri } from "./url-safety.js"
 
 export const influenceScopes = [
   "influence.read",

@@ -1,14 +1,10 @@
-import { execFile } from "node:child_process"
-import { promisify } from "node:util"
 import { z } from "zod"
 
 import type { ApplicationService } from "../app/application-service.js"
 import type { OperationManager } from "../app/operation-manager.js"
 import type { AuditLog } from "../audit/audit-log.js"
-import { DomainError, invalidInput, permissionDenied, toDomainError } from "../app/errors.js"
-import { influenceScopes, scopeDescriptions, type InfluenceScope, type OAuthService } from "../oauth/oauth-service.js"
-
-const execFileAsync = promisify(execFile)
+import { DomainError, invalidInput, toDomainError } from "../app/errors.js"
+import { scopeDescriptions, type InfluenceScope, type OAuthService } from "../oauth/oauth-service.js"
 
 export interface McpToolContext {
   subject: string
@@ -38,6 +34,7 @@ export interface McpToolDefinition {
     openWorldHint: boolean
   }
   inputSchema: z.ZodObject<z.ZodRawShape>
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   handler: (args: any, context: McpToolContext, runtime: McpRuntime) => Promise<unknown>
 }
 
@@ -336,7 +333,7 @@ readTool("get_blog_deployment_status", "Blog", "Get blog jobs and deployment sta
   if (args.jobId) return rt.app.getDeploymentStatus(args.jobId)
   if (args.postId) {
     const jobs = await rt.app.listJobs({ postId: args.postId, includeArchived: true, limit: 100 })
-    return { postId: args.postId, blogJobs: jobs.items.filter((job: any) => job.platform === "blog") }
+    return { postId: args.postId, blogJobs: jobs.items.filter((job) => job.platform === "blog") }
   }
   throw invalidInput("Provide either jobId or postId.")
 })

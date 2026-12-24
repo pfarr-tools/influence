@@ -101,7 +101,8 @@ const frontendRoot = resolve(
   "review",
   "frontend"
 )
-let viteServerPromise: Promise<import("vite").ViteDevServer> | undefined
+import type { ViteDevServer } from "vite"
+let viteServerPromise: Promise<ViteDevServer> | undefined
 
 export async function handleReviewRequest(
   request: IncomingMessage,

@@ -1,6 +1,6 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { createHash, randomBytes } from "node:crypto"
-import { createServer } from "node:http"
-import { mkdtemp, rm, writeFile, readFile, cp } from "node:fs/promises"
+import { mkdtemp, rm, cp } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createServer as createNetServer } from "node:net"

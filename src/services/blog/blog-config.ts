@@ -1,4 +1,4 @@
-import { isAbsolute, normalize } from "node:path"
+import { isAbsolute } from "node:path"
 
 export interface BlogConfig {
   enabled: true
@@ -65,7 +65,7 @@ export function loadBlogConfig(
   if (
     gitBranch.startsWith("-") ||
     gitBranch.includes("..") ||
-    !/^[A-Za-z0-9._\/-]+$/.test(gitBranch)
+    !/^[A-Za-z0-9._/-]+$/.test(gitBranch)
   ) {
     throw new BlogConfigError("BLOG_GIT_BRANCH contains unsupported characters.")
   }
@@ -199,6 +199,7 @@ function optionalUrl(value: string | undefined, name: string): string | undefine
 }
 
 function validateTemplate(template: string, name: string, allowed?: Set<string>): void {
+  // eslint-disable-next-line no-control-regex
   if (!template || template.length > 300 || /[\r\n\u0000]/.test(template)) {
     throw new BlogConfigError(`${name} is not a valid template.`)
   }

@@ -1,6 +1,6 @@
 import type { Calendar, CalendarPost } from "../../domain/calendar.js"
 import { randomUUID } from "node:crypto"
-import { relative, resolve } from "node:path"
+import { resolve } from "node:path"
 import sharp from "sharp"
 import { getPostById } from "../calendar/calendar-service.js"
 import {

@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
-import { tmpdir } from "node:os"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 
@@ -462,7 +461,7 @@ export class BlogGitPublisher {
   }
 }
 
-function gitEnv(): NodeJS.ProcessEnv {
+function gitEnv(): Record<string, string | undefined> {
   return {
     ...process.env,
     GIT_TERMINAL_PROMPT: "0",
@@ -543,7 +542,7 @@ async function findArticleById(
   articleId: string
 ): Promise<string | undefined> {
   const targetDir = resolve(worktree, contentDir)
-  const { readdir, stat } = await import("node:fs/promises")
+  const { readdir } = await import("node:fs/promises")
   async function walk(directory: string): Promise<string | undefined> {
     let entries
     try { entries = await readdir(directory, { withFileTypes: true }) } catch { return undefined }
@@ -555,7 +554,6 @@ async function findArticleById(
       } else if (entry.isFile() && /\.(md|mdx|markdown)$/i.test(entry.name)) {
         const content = await readFile(full, "utf8")
         if (parseInfluenceId(content) === articleId) {
-          const info = await stat(full)
           return full.slice(worktree.length + 1) || entry.name
         }
       }

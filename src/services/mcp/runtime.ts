@@ -5,7 +5,8 @@ import type { ApplicationServiceDependencies } from "../app/application-service.
 import { OperationManager } from "../app/operation-manager.js"
 import { AuditLog } from "../audit/audit-log.js"
 import { OAuthService } from "../oauth/oauth-service.js"
-import { buildMcpHttpService, McpHttpService } from "./mcp-http.js"
+import { buildMcpHttpService } from "./mcp-http.js"
+import type { McpHttpService } from "./mcp-http.js"
 
 export interface McpRuntimeBundle {
   app: ReturnType<typeof createApplicationService>

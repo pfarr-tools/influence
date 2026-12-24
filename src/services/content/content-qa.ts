@@ -516,6 +516,7 @@ function checkBlogFrontmatter(content: ContentPackage): QaFinding[] {
     findings.push({ check: "blog-frontmatter", message: "Blog SEO meta title exceeds 70 characters.", severity: "warning" })
   }
   for (const [key, value] of Object.entries(blog.site_metadata ?? {})) {
+    // eslint-disable-next-line no-control-regex
     if (typeof value === "string" && /[\u0000-\u001f]/.test(value)) {
       findings.push({ check: "blog-frontmatter", message: `Blog site metadata field "${key}" contains control characters.`, severity: "error" })
     }

@@ -12,7 +12,8 @@ import {
 import { DomainError, redactMessage, toDomainError } from "../app/errors.js"
 import type { AuditLog } from "../audit/audit-log.js"
 import type { OperationManager } from "../app/operation-manager.js"
-import { OAuthError, OAuthService } from "../oauth/oauth-service.js"
+import { OAuthError } from "../oauth/oauth-service.js"
+import type { OAuthService } from "../oauth/oauth-service.js"
 import {
   executeMcpTool,
   describeMcpTools,
@@ -156,6 +157,7 @@ export class McpHttpService {
       setRequestAuth(request, verified, context)
       await authContext.run(context, async () => {
         try {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
           await entry!.transport.handleRequest(request as any, response, parsed)
         } catch (error) {
           if (!response.headersSent) {
@@ -189,6 +191,7 @@ export class McpHttpService {
     }
     setRequestAuth(request, verified, context)
     await authContext.run(context, async () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       await entry.transport.handleRequest(request as any, response)
     })
     return true
@@ -220,7 +223,7 @@ export class McpHttpService {
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: describeMcpTools(runtime.oauth)
     }))
-    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+    server.setRequestHandler(CallToolRequestSchema, async (request, _extra) => {
       const context = authContext.getStore()
       if (!context) {
         return toolError(new DomainError("permission_denied", "Missing OAuth context."))
@@ -391,7 +394,7 @@ function toolError(error: unknown) {
   }
 }
 
-function sanitizeToolOutput(value: unknown, key = ""): unknown {
+function sanitizeToolOutput(value: unknown, _key = ""): unknown {
   if (value === null || value === undefined) return value
   if (typeof value === "string") return redactMessage(value)
   if (typeof value === "number" || typeof value === "boolean") return value

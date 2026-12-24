@@ -1,4 +1,4 @@
-import { dirname, join, resolve } from "node:path"
+import { dirname, resolve } from "node:path"
 import { config as loadDotEnv } from "dotenv"
 
 loadDotEnv({ quiet: true })
